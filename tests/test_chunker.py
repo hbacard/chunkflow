@@ -111,7 +111,10 @@ def test_python_code_parent_whole_file_children_top_level(tmp_path):
     parents = [r for r in records if r["chunk_type"] == "parent"]
     children = [r for r in records if r["chunk_type"] == "child"]
     assert len(parents) == 1
-    assert parents[0]["text"].startswith('"""Module doc"""') or "import os" in parents[0]["text"]
+    assert (
+        parents[0]["text"].startswith('"""Module doc"""')
+        or "import os" in parents[0]["text"]
+    )
     # at least one child per top-level def
     assert any("class Beta" in c["text"] for c in children)
     assert any("def alpha" in c["text"] for c in children)

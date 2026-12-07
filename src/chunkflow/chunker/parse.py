@@ -24,9 +24,28 @@ _HEADING_MAX_LEN = 80
 
 # Python/Rust-style defs get real top-level splitting; the rest become one whole unit.
 CODE_SUFFIXES = {
-    ".py", ".pyi", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh",
-    ".java", ".js", ".ts", ".jsx", ".tsx", ".rs", ".go", ".rb", ".php",
-    ".sh", ".jl", ".kt", ".swift",
+    ".py",
+    ".pyi",
+    ".c",
+    ".h",
+    ".cpp",
+    ".cc",
+    ".cxx",
+    ".hpp",
+    ".hh",
+    ".java",
+    ".js",
+    ".ts",
+    ".jsx",
+    ".tsx",
+    ".rs",
+    ".go",
+    ".rb",
+    ".php",
+    ".sh",
+    ".jl",
+    ".kt",
+    ".swift",
 }
 SUPPORTED_SUFFIXES = {".md", ".mdx", ".pdf"} | CODE_SUFFIXES
 
@@ -125,9 +144,7 @@ def _parse_code(path: Path, source: str) -> list[Section]:
     else:
         units = [text]
     return [
-        Section(unit, "", None, source, is_code=True)
-        for unit in units
-        if unit.strip()
+        Section(unit, "", None, source, is_code=True) for unit in units if unit.strip()
     ]
 
 
@@ -150,7 +167,7 @@ def _split_python_top_level(text: str) -> list[str]:
             start = node.lineno - 1
             if start > prev:
                 units.append("".join(lines[prev:start]))
-            units.append("".join(lines[start: node.end_lineno]))
+            units.append("".join(lines[start : node.end_lineno]))
             prev = node.end_lineno
     if prev < len(lines):
         units.append("".join(lines[prev:]))

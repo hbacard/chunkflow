@@ -43,15 +43,16 @@ def chunk_sections(
         if not text:
             return records
         parent = parent_record(
-            sections[0], text, url_map.get(sections[0].source_file), len(_ENC.encode(text))
+            sections[0],
+            text,
+            url_map.get(sections[0].source_file),
+            len(_ENC.encode(text)),
         )
         records.append(parent)
         for index, unit in enumerate(
             u.strip() for u in (s.text for s in sections) if u.strip()
         ):
-            records.append(
-                child_record(parent, unit, index, len(_ENC.encode(unit)))
-            )
+            records.append(child_record(parent, unit, index, len(_ENC.encode(unit))))
         return records
     for group in _parent_groups(sections):
         text = " ".join(s.text for s in group).strip()
