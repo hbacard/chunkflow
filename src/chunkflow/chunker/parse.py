@@ -75,8 +75,10 @@ def parse_file(path: str | Path, source_name: str | None = None) -> list[Section
     p = Path(path)
     source = source_name if source_name is not None else p.as_posix()
     suffix = p.suffix.lower()
-    if suffix == ".md" or suffix == ".mdx":
+    if suffix == ".md":
         return _parse_md(p, source)
+    if suffix == ".mdx":
+        return _parse_md(p, source, group_sections=True)
     if suffix == ".pdf":
         return _parse_pdf(p, source)
     if suffix in CODE_SUFFIXES:
@@ -84,13 +86,18 @@ def parse_file(path: str | Path, source_name: str | None = None) -> list[Section
     raise ValueError(f"unsupported file type: {p.suffix}")
 
 
-def _parse_md(path: Path, source: str) -> list[Section]:
+def _parse_md(path: Path, source: str, group_sections: bool = False) -> list[Section]:
     """Parse a Markdown file into sections using the heading structure.
 
     Parameters
     ----------
     path : Path
         Path to the .md file.
+    source : str
+        Value recorded as each section's ``source_file`` metadata.
+    group_sections : bool
+        True to mark sections so the chunker merges them into larger parents
+        (used for .mdx). When False, each section stays its own parent group.
 
     Returns
     -------
@@ -107,7 +114,13 @@ def _parse_md(path: Path, source: str) -> list[Section]:
         text = " ".join(buf).strip()
         if text:
             sections.append(
-                Section(text, " > ".join(h for _, h in stack), None, source)
+                Section(
+                    text,
+                    " > ".join(h for _, h in stack),
+                    None,
+                    source,
+                    group_sections=group_sections,
+                )
             )
         buf.clear()
 

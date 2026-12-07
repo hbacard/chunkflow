@@ -88,7 +88,10 @@ def _parent_groups(sections: list[Section]) -> list[list[Section]]:
     current: list[Section] = []
     current_tokens = 0
     for section, tokens in counts:
-        if section.page_number is None or tokens >= PARENT_TOKENS:
+        merges_with_neighbors = section.is_code or section.group_sections
+        if (
+            section.page_number is None and not merges_with_neighbors
+        ) or tokens >= PARENT_TOKENS:
             if current:
                 groups.append(current)
                 current, current_tokens = [], 0

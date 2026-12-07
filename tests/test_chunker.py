@@ -90,6 +90,30 @@ def test_pdf_filters_page_numbers_and_headers(tmp_path):
     assert "Body sentence 0." in text
 
 
+def test_mdx_sections_merge_into_larger_parent(tmp_path):
+    p = tmp_path / "guide.mdx"
+    p.write_text(
+        "# A\nparagraph one.\n\n## B\nparagraph two.\n\n## C\nparagraph three.\n",
+        encoding="utf-8",
+    )
+    records = chunk_sections(parse_file(p))
+    parents = [r for r in records if r["chunk_type"] == "parent"]
+    assert len(parents) == 1, "mdx sections should merge into one parent"
+    assert "paragraph one." in parents[0]["text"]
+    assert "paragraph three." in parents[0]["text"]
+
+
+def test_md_sections_stay_separate(tmp_path):
+    p = tmp_path / "notes.md"
+    p.write_text(
+        "# A\nparagraph one.\n\n# B\nparagraph two.\n",
+        encoding="utf-8",
+    )
+    records = chunk_sections(parse_file(p))
+    parents = [r for r in records if r["chunk_type"] == "parent"]
+    assert len(parents) == 2, "md sections should each stay their own parent"
+
+
 def test_python_code_parent_whole_file_children_top_level(tmp_path):
     p = tmp_path / "mod.py"
     p.write_text(
