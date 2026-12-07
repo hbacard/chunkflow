@@ -75,9 +75,7 @@ def parse_file(path: str | Path, source_name: str | None = None) -> list[Section
     p = Path(path)
     source = source_name if source_name is not None else p.as_posix()
     suffix = p.suffix.lower()
-    if suffix == ".md":
-        return _parse_md(p, source)
-    if suffix == ".mdx":
+    if suffix == ".md" or suffix == ".mdx":
         return _parse_md(p, source, group_sections=True)
     if suffix == ".pdf":
         return _parse_pdf(p, source)
@@ -97,7 +95,8 @@ def _parse_md(path: Path, source: str, group_sections: bool = False) -> list[Sec
         Value recorded as each section's ``source_file`` metadata.
     group_sections : bool
         True to mark sections so the chunker merges them into larger parents
-        (used for .mdx). When False, each section stays its own parent group.
+        (used for .md and .mdx). When False, each section stays its own parent
+        group.
 
     Returns
     -------
