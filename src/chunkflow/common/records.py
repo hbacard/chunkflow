@@ -32,6 +32,7 @@ class Section:
     heading_path: str
     page_number: int | None
     source_file: str
+    is_code: bool = False
 
 
 def parent_record(

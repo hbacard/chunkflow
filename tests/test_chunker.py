@@ -88,3 +88,41 @@ def test_pdf_filters_page_numbers_and_headers(tmp_path):
     assert "Running Header" not in text
     assert "7" not in text
     assert "Body sentence 0." in text
+
+
+def test_python_code_parent_whole_file_children_top_level(tmp_path):
+    p = tmp_path / "mod.py"
+    p.write_text(
+        '"""Module doc."""\n'
+        "import os\n\n"
+        "def alpha():\n"
+        "    return 'a'\n\n"
+        "class Beta:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    sections = parse_file(p)
+    assert all(s.is_code for s in sections)
+    # whole top-level units, no def cut in half
+    joined = "\n".join(s.text for s in sections)
+    assert "def alpha():" in joined and "class Beta:" in joined
+
+    records = chunk_sections(sections)
+    parents = [r for r in records if r["chunk_type"] == "parent"]
+    children = [r for r in records if r["chunk_type"] == "child"]
+    assert len(parents) == 1
+    assert parents[0]["text"].startswith('"""Module doc"""') or "import os" in parents[0]["text"]
+    # at least one child per top-level def
+    assert any("class Beta" in c["text"] for c in children)
+    assert any("def alpha" in c["text"] for c in children)
+
+
+def test_nonpython_code_is_whole_chunk(tmp_path):
+    p = tmp_path / "main.c"
+    p.write_text("#include <stdio.h>\nint main() { return 0; }\n", encoding="utf-8")
+    records = chunk_sections(parse_file(p))
+    parents = [r for r in records if r["chunk_type"] == "parent"]
+    children = [r for r in records if r["chunk_type"] == "child"]
+    assert len(parents) == 1
+    assert len(children) == 1
+    assert children[0]["text"] == parents[0]["text"]

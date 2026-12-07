@@ -5,8 +5,11 @@ Logic flow:
       a " > "-joined heading path; body inline tokens accumulate until the next heading.
     - PDF: extract text blocks per page, drop page numbers/repeated headers, use font
       size to detect headings and reconstruct the same section/heading structure.
+    - Code: for Python, split at top-level functions/classes (whole semantic units);
+      other supported code files become a single whole section.
 """
 
+import ast
 import statistics
 from collections import Counter
 from pathlib import Path
@@ -18,6 +21,14 @@ from chunkflow.common.records import Section
 
 _MD = MarkdownIt("commonmark")
 _HEADING_MAX_LEN = 80
+
+# Python/Rust-style defs get real top-level splitting; the rest become one whole unit.
+CODE_SUFFIXES = {
+    ".py", ".pyi", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh",
+    ".java", ".js", ".ts", ".jsx", ".tsx", ".rs", ".go", ".rb", ".php",
+    ".sh", ".jl", ".kt", ".swift",
+}
+SUPPORTED_SUFFIXES = {".md", ".mdx", ".pdf"} | CODE_SUFFIXES
 
 
 def parse_file(path: str | Path, source_name: str | None = None) -> list[Section]:
@@ -45,10 +56,12 @@ def parse_file(path: str | Path, source_name: str | None = None) -> list[Section
     p = Path(path)
     source = source_name if source_name is not None else p.as_posix()
     suffix = p.suffix.lower()
-    if suffix == ".md":
+    if suffix == ".md" or suffix == ".mdx":
         return _parse_md(p, source)
     if suffix == ".pdf":
         return _parse_pdf(p, source)
+    if suffix in CODE_SUFFIXES:
+        return _parse_code(p, source)
     raise ValueError(f"unsupported file type: {p.suffix}")
 
 
@@ -95,6 +108,53 @@ def _parse_md(path: Path, source: str) -> list[Section]:
             pending = None
     flush()
     return sections
+
+
+def _parse_code(path: Path, source: str) -> list[Section]:
+    """Parse a source code file into whole top-level semantic units.
+
+    Python files are split at top-level function/class boundaries (line ranges
+    from the AST) so a unit is never cut in half. Other supported code files have
+    no reliable per-language splitter here, so they become a single whole section.
+    """
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if not text.strip():
+        return []
+    if path.suffix.lower() == ".py":
+        units = _split_python_top_level(text)
+    else:
+        units = [text]
+    return [
+        Section(unit, "", None, source, is_code=True)
+        for unit in units
+        if unit.strip()
+    ]
+
+
+def _split_python_top_level(text: str) -> list[str]:
+    """Split Python source at top-level function/class line ranges.
+
+    Returns a list of whole units: each top-level def/class body plus any leading
+    docstring/comments as a separate intro unit. Falls back to the whole file on a
+    SyntaxError so parsing never drops a broken file.
+    """
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return [text]
+    lines = text.splitlines(keepends=True)
+    units: list[str] = []
+    prev = 0
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            start = node.lineno - 1
+            if start > prev:
+                units.append("".join(lines[prev:start]))
+            units.append("".join(lines[start: node.end_lineno]))
+            prev = node.end_lineno
+    if prev < len(lines):
+        units.append("".join(lines[prev:]))
+    return [u for u in units if u.strip()]
 
 
 def _block_lines(b: dict) -> list[str]:

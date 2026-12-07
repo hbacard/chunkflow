@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from chunkflow.chunker.chunk import chunk_sections
-from chunkflow.chunker.parse import parse_file
+from chunkflow.chunker.parse import parse_file, SUPPORTED_SUFFIXES
 
 
 def run(input_dir: str, output: str, url_mapping: str | None = None) -> None:
@@ -26,7 +26,7 @@ def run(input_dir: str, output: str, url_mapping: str | None = None) -> None:
     root = Path(input_dir)
     files = sorted(
         p for p in root.rglob("*")
-        if p.is_file() and p.suffix.lower() in (".md", ".pdf")
+        if p.is_file() and p.suffix.lower() in SUPPORTED_SUFFIXES
     )
     for p in files:
         records.extend(
