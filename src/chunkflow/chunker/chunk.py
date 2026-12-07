@@ -37,6 +37,23 @@ def chunk_sections(
     """
     url_map = url_map or {}
     records: list[dict] = []
+    if sections and sections[0].is_code:
+        # Code: one parent = whole file, one child per whole top-level unit.
+        text = " ".join(s.text for s in sections).strip()
+        if not text:
+            return records
+        parent = parent_record(
+            sections[0],
+            text,
+            url_map.get(sections[0].source_file),
+            len(_ENC.encode(text)),
+        )
+        records.append(parent)
+        for index, unit in enumerate(
+            u.strip() for u in (s.text for s in sections) if u.strip()
+        ):
+            records.append(child_record(parent, unit, index, len(_ENC.encode(unit))))
+        return records
     for group in _parent_groups(sections):
         text = " ".join(s.text for s in group).strip()
         tokens = _ENC.encode(text)
@@ -71,7 +88,10 @@ def _parent_groups(sections: list[Section]) -> list[list[Section]]:
     current: list[Section] = []
     current_tokens = 0
     for section, tokens in counts:
-        if section.page_number is None or tokens >= PARENT_TOKENS:
+        merges_with_neighbors = section.is_code or section.group_sections
+        if (
+            section.page_number is None and not merges_with_neighbors
+        ) or tokens >= PARENT_TOKENS:
             if current:
                 groups.append(current)
                 current, current_tokens = [], 0

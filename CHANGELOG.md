@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `chunk` now supports `.mdx` and source-code files (Python, C/C++, Java, JS/TS,
+  Rust, Go, Ruby, PHP, shell, Julia, Kotlin, Swift). Code files are kept as whole
+  semantic units: a parent holds the entire file and children are the top-level
+  functions/classes (Python via AST line ranges; other languages as one whole
+  chunk).
+- `.md` and `.mdx` sections merge into larger token-bounded parents (like PDF
+  pages) instead of each heading section becoming a tiny parent.
+
+### Fixed
+- `chunk` now recurses into subdirectories of the input directory instead of
+  only the top level.
+- Recorded `source_file` is the path relative to the input directory, never an
+  absolute path (avoids leaking system tree structure and disambiguates
+  same-name files in different subdirectories).
+
 ## [0.2.1] - 2026-11-18
 
 ### Added
