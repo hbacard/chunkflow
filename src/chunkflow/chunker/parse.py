@@ -20,13 +20,17 @@ _MD = MarkdownIt("commonmark")
 _HEADING_MAX_LEN = 80
 
 
-def parse_file(path: str | Path) -> list[Section]:
+def parse_file(path: str | Path, source_name: str | None = None) -> list[Section]:
     """Parse a single .md or .pdf file into sections.
 
     Parameters
     ----------
     path : str | Path
         Path to the input file.
+    source_name : str | None
+        Value recorded as each section's ``source_file`` metadata. Defaults to
+        the passed path (e.g. ``a/b.md``); pass a root-relative name to avoid
+        recording an absolute path.
 
     Returns
     -------
@@ -39,15 +43,16 @@ def parse_file(path: str | Path) -> list[Section]:
         If the file suffix is not ``.md`` or ``.pdf``.
     """
     p = Path(path)
+    source = source_name if source_name is not None else p.as_posix()
     suffix = p.suffix.lower()
     if suffix == ".md":
-        return _parse_md(p)
+        return _parse_md(p, source)
     if suffix == ".pdf":
-        return _parse_pdf(p)
+        return _parse_pdf(p, source)
     raise ValueError(f"unsupported file type: {p.suffix}")
 
 
-def _parse_md(path: Path) -> list[Section]:
+def _parse_md(path: Path, source: str) -> list[Section]:
     """Parse a Markdown file into sections using the heading structure.
 
     Parameters
@@ -70,7 +75,7 @@ def _parse_md(path: Path) -> list[Section]:
         text = " ".join(buf).strip()
         if text:
             sections.append(
-                Section(text, " > ".join(h for _, h in stack), None, path.name)
+                Section(text, " > ".join(h for _, h in stack), None, source)
             )
         buf.clear()
 
@@ -159,7 +164,7 @@ def _is_page_number(text: str) -> bool:
     )
 
 
-def _parse_pdf(path: Path) -> list[Section]:
+def _parse_pdf(path: Path, source: str) -> list[Section]:
     """Parse a PDF file into sections using font size to detect headings.
 
     Logic flow: extract text blocks -> drop page numbers and repeated headers ->
@@ -177,20 +182,20 @@ def _parse_pdf(path: Path) -> list[Section]:
     """
     doc = pymupdf.open(path)
     try:
-        return _parse_pdf_blocks(doc, path)
+        return _parse_pdf_blocks(doc, source)
     finally:
         doc.close()
 
 
-def _parse_pdf_blocks(doc: pymupdf.Document, path: Path) -> list[Section]:
+def _parse_pdf_blocks(doc: pymupdf.Document, source: str) -> list[Section]:
     """Parse an opened PDF document into sections using font size to detect headings.
 
     Parameters
     ----------
     doc : pymupdf.Document
         Open PDF document (closed by the caller).
-    path : Path
-        Original path used for ``source_file`` metadata.
+    source : str
+        Value recorded as each section's ``source_file`` metadata.
 
     Returns
     -------
@@ -249,7 +254,7 @@ def _parse_pdf_blocks(doc: pymupdf.Document, path: Path) -> list[Section]:
         text = " ".join(buf).strip()
         if text:
             sections.append(
-                Section(text, " > ".join(h for _, h in stack), page_no, path.name)
+                Section(text, " > ".join(h for _, h in stack), page_no, source)
             )
         buf.clear()
 

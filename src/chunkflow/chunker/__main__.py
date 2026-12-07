@@ -23,9 +23,15 @@ def run(input_dir: str, output: str, url_mapping: str | None = None) -> None:
     if url_mapping:
         mapping = json.loads(Path(url_mapping).read_text(encoding="utf-8"))
     records: list[dict] = []
-    for p in sorted(Path(input_dir).iterdir()):
-        if p.suffix.lower() in (".md", ".pdf"):
-            records.extend(chunk_sections(parse_file(p), mapping))
+    root = Path(input_dir)
+    files = sorted(
+        p for p in root.rglob("*")
+        if p.is_file() and p.suffix.lower() in (".md", ".pdf")
+    )
+    for p in files:
+        records.extend(
+            chunk_sections(parse_file(p, str(p.relative_to(root))), mapping)
+        )
     Path(output).write_text(
         json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8"
     )

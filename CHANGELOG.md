@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `chunk` now recurses into subdirectories of the input directory instead of
+  only the top level.
+- Recorded `source_file` is the path relative to the input directory, never an
+  absolute path (avoids leaking system tree structure and disambiguates
+  same-name files in different subdirectories).
+
 ## [0.2.1] - 2026-11-18
 
 ### Added
