@@ -1,4 +1,4 @@
-FROM python:3.15-slim
+FROM python:3.13-slim
 
 WORKDIR /app
 
@@ -10,7 +10,7 @@ COPY src ./src
 
 COPY mcp ./mcp
 
-RUN pdm sync 
+RUN pdm sync && chown -R 1000:1000 /app
 
 USER 1000
 
