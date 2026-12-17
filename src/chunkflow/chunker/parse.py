@@ -25,6 +25,7 @@ import pymupdf
 from markdown_it import MarkdownIt
 
 from chunkflow.chunker.formats import PARSERS, md_table
+from chunkflow.common.lang import ocr_language
 from chunkflow.common.records import Section
 
 _MD = MarkdownIt("commonmark").enable("table")
@@ -428,6 +429,18 @@ _CAPTION = re.compile(
 )
 
 
+def _ocr_textpage(page: pymupdf.Page):
+    """OCR a page; fall back to English if a language pack is missing."""
+    language = ocr_language()
+    try:
+        return page.get_textpage_ocr(full=True, language=language)
+    except Exception:
+        if language == "eng":
+            raise
+        log.warning("OCR language '%s' unavailable, falling back to 'eng'", language)
+        return page.get_textpage_ocr(full=True, language="eng")
+
+
 def _page_items(page: pymupdf.Page, ocr: bool) -> tuple[list[dict], bool]:
     """Extract ordered text/table/figure items of a page.
 
@@ -442,7 +455,7 @@ def _page_items(page: pymupdf.Page, ocr: bool) -> tuple[list[dict], bool]:
     scanned = not text_blocks and img_area > 0.3 * area
     if scanned and ocr:
         try:
-            textpage = page.get_textpage_ocr(full=True)
+            textpage = _ocr_textpage(page)
             data = page.get_text("dict", textpage=textpage)
             text_blocks = [
                 b for b in data["blocks"] if b["type"] == 0 and b.get("lines")

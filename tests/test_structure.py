@@ -95,3 +95,21 @@ def test_long_python_function_is_split(tmp_path):
     children = [r for r in records if r["chunk_type"] == "child"]
     assert len(children) > 1
     assert all(r["token_count"] <= 300 for r in children)
+
+
+def test_language_settings(monkeypatch):
+    from chunkflow.common import lang
+
+    monkeypatch.setenv("CHUNKFLOW_LANG", "fr")
+    monkeypatch.delenv("CHUNKFLOW_BM25_LANG", raising=False)
+    monkeypatch.delenv("CHUNKFLOW_OCR_LANG", raising=False)
+    assert lang.bm25_language() == "french"
+    assert lang.ocr_language() == "fra+eng"
+    from chunkflow.chunker.blocks import sentences
+
+    assert sentences("Voici la phrase un. Et voici la deux.") == [
+        "Voici la phrase un.",
+        "Et voici la deux.",
+    ]
+    monkeypatch.setenv("CHUNKFLOW_OCR_LANG", "eng")
+    assert lang.ocr_language() == "eng"

@@ -8,12 +8,12 @@ natural seams (table rows with the header repeated, code lines at blank-line
 boundaries, list items, sentences).
 """
 
-import os
 import re
 from functools import lru_cache
 
 from pysbd import Segmenter
 
+from chunkflow.common.lang import lang
 from chunkflow.common.tokens import count_tokens
 
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
@@ -32,7 +32,7 @@ def _segmenter(lang: str) -> Segmenter:
 
 def sentences(text: str) -> list[str]:
     """Sentence-split ``text`` (language from ``CHUNKFLOW_LANG``, default en)."""
-    seg = _segmenter(os.environ.get("CHUNKFLOW_LANG", "en"))
+    seg = _segmenter(lang())
     return [s.strip() for s in seg.segment(text) if s.strip()]
 
 
