@@ -5,9 +5,9 @@ import os
 
 from dotenv import load_dotenv
 from mcp.server.mcpserver import MCPServer
-from qdrant_client import AsyncQdrantClient
 
 from chunkflow.chunker.chunk import chunk_sections
+from chunkflow.common.qdrant import make_qdrant
 from chunkflow.common.records import Section
 from chunkflow.embedder.embed import embed_query, embed_records, make_client
 from chunkflow.ingester.ingest import _dim, _ensure_collection, ingest
@@ -17,7 +17,7 @@ load_dotenv()
 QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
 COLLECTION = os.environ.get("COLLECTION_NAME", "docs_rag")
 
-qdrant = AsyncQdrantClient(url=QDRANT_URL)
+qdrant = make_qdrant(QDRANT_URL)
 embedder = make_client()
 
 mcp = MCPServer("remote_qdrant")
