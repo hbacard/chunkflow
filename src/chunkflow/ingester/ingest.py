@@ -8,6 +8,7 @@ from pathlib import Path
 from fastembed import SparseTextEmbedding
 from qdrant_client import AsyncQdrantClient, models
 
+from chunkflow.common.lang import bm25_language
 from chunkflow.common.qdrant import make_qdrant
 from chunkflow.common.records import contextual_text
 
@@ -28,11 +29,12 @@ def _sparse_embedder() -> SparseTextEmbedding:
     Returns
     -------
     SparseTextEmbedding
-        The fastembed sparse embedder for ``Qdrant/bm25``.
+        The fastembed sparse embedder for ``Qdrant/bm25`` (stemming and stop
+        words in the language given by ``CHUNKFLOW_LANG``/``CHUNKFLOW_BM25_LANG``).
     """
     global _embedder
     if _embedder is None:
-        _embedder = SparseTextEmbedding(SPARSE_MODEL)
+        _embedder = SparseTextEmbedding(SPARSE_MODEL, language=bm25_language())
     return _embedder
 
 
