@@ -8,6 +8,7 @@ from pathlib import Path
 from fastembed import SparseTextEmbedding
 from qdrant_client import AsyncQdrantClient, models
 
+from chunkflow.common.qdrant import make_qdrant
 from chunkflow.common.records import contextual_text
 
 DEFAULT_COLLECTION = "chunkflow"
@@ -33,6 +34,14 @@ def _sparse_embedder() -> SparseTextEmbedding:
     if _embedder is None:
         _embedder = SparseTextEmbedding(SPARSE_MODEL)
     return _embedder
+
+
+def infer_dim(records: list[dict]) -> int:
+    """Dense dimension of the first embedded record, else ``EMBEDDING_DIM``."""
+    for r in records:
+        if r.get("dense_vector"):
+            return len(r["dense_vector"])
+    return _dim()
 
 
 def _dim() -> int:
@@ -162,7 +171,11 @@ def _points(records: list[dict], dim: int) -> list[models.PointStruct]:
 
 
 async def ingest(
-    records: list[dict], client: AsyncQdrantClient, collection: str, dim: int
+    records: list[dict],
+    client: AsyncQdrantClient,
+    collection: str,
+    dim: int,
+    replace: bool = False,
 ) -> None:
     """Ensure the collection exists and upsert all records as points.
 
@@ -179,6 +192,10 @@ async def ingest(
         Collection name.
     dim : int
         Dense vector dimension.
+    replace : bool
+        After upserting, delete the points of the same ``source_file`` values that
+        are not part of ``records``. Point ids depend on the text, so without this
+        an edited document leaves its old chunks behind and they keep matching.
     """
     await _ensure_collection(client, collection, dim)
     points = _points(records, dim)
@@ -193,12 +210,57 @@ async def ingest(
         batch_bytes += p_bytes
     if batch:
         await client.upsert(collection, points=batch)
+    if replace:
+        await delete_stale(client, collection, records)
+
+
+async def delete_stale(
+    client: AsyncQdrantClient, collection: str, records: list[dict]
+) -> None:
+    """Delete points of the records' source files that are not in ``records``."""
+    ids_by_source: dict[str, list[str]] = {}
+    for r in records:
+        if r.get("source_file"):
+            ids_by_source.setdefault(r["source_file"], []).append(r["id"])
+    for source, ids in ids_by_source.items():
+        await client.delete(
+            collection,
+            points_selector=models.FilterSelector(
+                filter=models.Filter(
+                    must=[
+                        models.FieldCondition(
+                            key="source_file", match=models.MatchValue(value=source)
+                        )
+                    ],
+                    must_not=[models.HasIdCondition(has_id=ids)],
+                )
+            ),
+        )
+
+
+async def delete_sources(
+    client: AsyncQdrantClient, collection: str, sources: list[str]
+) -> None:
+    """Delete every point (parents and children) of the given source files."""
+    await client.delete(
+        collection,
+        points_selector=models.FilterSelector(
+            filter=models.Filter(
+                must=[
+                    models.FieldCondition(
+                        key="source_file", match=models.MatchAny(any=sources)
+                    )
+                ]
+            )
+        ),
+    )
 
 
 async def run(
     input_path: str,
     collection: str = DEFAULT_COLLECTION,
     url: str = "http://localhost:6333",
+    replace: bool = True,
 ) -> None:
     """Load records from JSON and upsert them into Qdrant.
 
@@ -210,10 +272,12 @@ async def run(
         Qdrant collection name (default ``chunkflow``).
     url : str
         Qdrant REST URL (default ``http://localhost:6333``).
+    replace : bool
+        Remove stale chunks of re-ingested source files (see :func:`ingest`).
     """
     records = json.loads(Path(input_path).read_text(encoding="utf-8"))
-    client = AsyncQdrantClient(url=url)
+    client = make_qdrant(url)
     try:
-        await ingest(records, client, collection, _dim())
+        await ingest(records, client, collection, infer_dim(records), replace=replace)
     finally:
         await client.close()
