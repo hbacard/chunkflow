@@ -1,6 +1,7 @@
 """Stage 3: upsert chunk records into a Qdrant collection with hybrid (dense + BM25 sparse) vectors."""
 
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -15,6 +16,7 @@ MAX_UPSERT_BYTES = (
 )  # Qdrant caps request payloads at 32 MiB; stay well below
 
 _embedder: SparseTextEmbedding | None = None
+log = logging.getLogger(__name__)
 
 
 def _sparse_embedder() -> SparseTextEmbedding:
@@ -42,13 +44,19 @@ def _dim() -> int:
     return int(os.environ.get("EMBEDDING_DIM", str(DEFAULT_DIM)))
 
 
+INDEXED_FIELDS = ("chunk_type", "parent_id", "source_file", "source")
+
+
 async def _ensure_collection(
     client: AsyncQdrantClient, collection: str, dim: int
 ) -> None:
-    """Create the collection if it does not exist yet.
+    """Create the collection if it does not exist yet, then make sure it is tuned.
 
-    Creates a collection with a ``dense`` (COSINE, ``dim``) vector space and a
-    ``sparse`` vector space.
+    Creates a ``dense`` (COSINE, ``dim``) vector space and a ``sparse`` vector
+    space with the IDF modifier (required for real BM25 scoring with the
+    ``Qdrant/bm25`` model: without it, sparse scores are plain term frequencies).
+    Keyword payload indexes are created on the fields used by filters and by
+    parent grouping so filtered hybrid search stays fast on large collections.
 
     Parameters
     ----------
@@ -68,26 +76,62 @@ async def _ensure_collection(
                         size=dim, distance=models.Distance.COSINE
                     )
                 },
-                sparse_vectors_config={"sparse": models.SparseVectorParams()},
+                sparse_vectors_config={
+                    "sparse": models.SparseVectorParams(modifier=models.Modifier.IDF)
+                },
             )
         except Exception:
             # another concurrent caller created it in between; fine if it now exists
             if not await client.collection_exists(collection):
                 raise
+    else:
+        await _upgrade_sparse_idf(client, collection)
+    await _ensure_indexes(client, collection)
+
+
+async def _upgrade_sparse_idf(client: AsyncQdrantClient, collection: str) -> None:
+    """Enable the IDF modifier on collections created by older versions."""
+    try:
+        info = await client.get_collection(collection)
+        sparse = (info.config.params.sparse_vectors or {}).get("sparse")
+        if sparse is not None and sparse.modifier != models.Modifier.IDF:
+            await client.update_collection(
+                collection,
+                sparse_vectors_config={
+                    "sparse": models.SparseVectorParams(modifier=models.Modifier.IDF)
+                },
+            )
+            log.info("enabled IDF modifier on '%s' sparse vectors", collection)
+    except Exception as exc:  # noqa: BLE001 - best effort, never block ingestion
+        log.warning("could not enable IDF on '%s': %s", collection, exc)
+
+
+async def _ensure_indexes(client: AsyncQdrantClient, collection: str) -> None:
+    """Create keyword payload indexes used by filters and grouping (idempotent)."""
+    if "Local" in type(getattr(client, "_client", None)).__name__:
+        return  # embedded/local mode ignores payload indexes
+    for field in INDEXED_FIELDS:
+        try:
+            await client.create_payload_index(
+                collection, field, models.PayloadSchemaType.KEYWORD
+            )
+        except Exception as exc:  # noqa: BLE001 - already exists / race
+            log.debug("payload index %s: %s", field, exc)
 
 
 def _points(records: list[dict], dim: int) -> list[models.PointStruct]:
     """Convert records into Qdrant points with hybrid vectors and payloads.
 
     Child records get their dense vector plus a client-side BM25 sparse vector;
-    parent records get a zero dense vector (parents are not searched directly).
+    parent records carry no vector at all (they are only fetched by id), which
+    keeps them out of the HNSW graph and saves ``dim`` floats per parent.
 
     Parameters
     ----------
     records : list[dict]
         Chunk records.
     dim : int
-        Dense vector dimension for the zero vector of parents.
+        Dense vector dimension (unused since parents carry no vector).
 
     Returns
     -------
@@ -109,7 +153,7 @@ def _points(records: list[dict], dim: int) -> list[models.PointStruct]:
         if r["chunk_type"] == "child":
             vector = {"dense": r["dense_vector"], "sparse": sparse_by_id[r["id"]]}
         else:
-            vector = {"dense": [0.0] * dim}
+            vector = {}
         payload = {k: v for k, v in r.items() if k not in ("id", "dense_vector")}
         points.append(models.PointStruct(id=r["id"], vector=vector, payload=payload))
     return points

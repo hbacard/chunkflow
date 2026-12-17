@@ -2,14 +2,15 @@
 
 import asyncio
 import os
-import uuid
 
 from dotenv import load_dotenv
 from mcp.server.mcpserver import MCPServer
-from qdrant_client import AsyncQdrantClient, models
+from qdrant_client import AsyncQdrantClient
 
-from chunkflow.embedder.embed import _embed, make_client
-from chunkflow.ingester.ingest import _dim, _ensure_collection, _sparse_embedder
+from chunkflow.chunker.chunk import chunk_sections
+from chunkflow.common.records import Section
+from chunkflow.embedder.embed import _embed, embed_records, make_client
+from chunkflow.ingester.ingest import _dim, _ensure_collection, ingest
 from chunkflow.ingester.retrieve import hybrid_query
 
 load_dotenv()
@@ -28,61 +29,38 @@ async def qdrant_store(
     source: str = "",
     page: int | None = None,
     metadata: dict | None = None,
+    heading: str = "",
 ) -> str:
-    """Stocke un texte dans Qdrant sous forme d'un couple parent/enfant (recherche hybride).
+    """Stocke un texte dans Qdrant (parents/enfants, recherche hybride).
+
+    Le texte suit le même découpage que le pipeline CLI (parents bornés en
+    tokens, enfants alignés sur les phrases) et le même schéma de payload
+    (``source_file``, ``page_number``, ``heading_path``), donc il est filtrable
+    et récupérable exactement comme un document ingéré par la CLI.
 
     Args:
         text: contenu à mémoriser.
         source: origine du texte (nom de fichier, URL...), filtrable côté recherche.
         page: numéro de page éventuel.
         metadata: métadonnées supplémentaires (dict JSON).
+        heading: titre/section éventuel du texte.
     """
     dim = _dim()
     await _ensure_collection(qdrant, COLLECTION, dim)
-
-    # differs from the CLI pipeline: stores the whole text as one parent/child pair,
-    # no token-window chunking - fine for short notes, limit input length for long text
-    parent_id = str(uuid.uuid4())
-    child_id = str(uuid.uuid4())
-
+    records = chunk_sections([Section(text, heading, page, source)])
+    if not records:
+        return "Rien à stocker (texte vide)."
     extra = metadata or {}
-    parent_payload = {"chunk_type": "parent", "text": text, "source": source, **extra}
-    if page is not None:
-        parent_payload["page"] = page
-    child_payload = {
-        "chunk_type": "child",
-        "parent_id": parent_id,
-        "text": text,
-        "source": source,
-        **extra,
-    }
-    if page is not None:
-        child_payload["page"] = page
-
-    dense = await asyncio.to_thread(_embed, embedder, text)
-    sparse = next(iter(await asyncio.to_thread(_sparse_embedder().embed, [text])))
-
-    await qdrant.upsert(
-        COLLECTION,
-        points=[
-            models.PointStruct(
-                id=parent_id,
-                vector={"dense": [0.0] * dim},
-                payload=parent_payload,
-            ),
-            models.PointStruct(
-                id=child_id,
-                vector={
-                    "dense": dense,
-                    "sparse": models.SparseVector(
-                        indices=sparse.indices.tolist(), values=sparse.values.tolist()
-                    ),
-                },
-                payload=child_payload,
-            ),
-        ],
+    for r in records:
+        for k, v in extra.items():
+            r.setdefault(k, v)
+    await asyncio.to_thread(embed_records, records, embedder)
+    await ingest(records, qdrant, COLLECTION, dim)
+    n_parents = sum(r["chunk_type"] == "parent" for r in records)
+    return (
+        f"Stocké {n_parents} parent(s) / {len(records) - n_parents} enfant(s) "
+        f"dans '{COLLECTION}'."
     )
-    return f"Stocké (parent={parent_id}, child={child_id}) dans '{COLLECTION}'."
 
 
 @mcp.tool()
@@ -90,6 +68,10 @@ async def qdrant_find(
     query: str, source: str | None = None, limit: int = 5
 ) -> list[dict]:
     """Recherche hybride (dense + BM25) dans Qdrant, retourne les parents correspondants.
+
+    Chaque résultat contient le texte complet du parent (``text``), sa position
+    (``source_file``, ``heading_path``, ``page_number``, ``source_url``), le score
+    de fusion (``score``) et l'extrait qui a matché (``matched_text``).
 
     Args:
         query: question ou description en langage naturel.

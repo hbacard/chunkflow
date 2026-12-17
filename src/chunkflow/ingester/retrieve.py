@@ -7,20 +7,32 @@ from qdrant_client import AsyncQdrantClient, models
 from chunkflow.ingester.ingest import _sparse_embedder
 
 
+def _source_filter(source: str) -> models.Filter:
+    """Match a source on ``source_file`` (CLI pipeline) or ``source`` (legacy MCP)."""
+    return models.Filter(
+        should=[
+            models.FieldCondition(key=key, match=models.MatchValue(value=source))
+            for key in ("source_file", "source")
+        ]
+    )
+
+
 async def hybrid_query(
     client: AsyncQdrantClient,
     collection: str,
     query_text: str,
     query_vector: list[float],
     top_k: int = 10,
-    prefetch_k: int = 20,
+    prefetch_k: int | None = None,
     source: str | None = None,
 ) -> list[dict]:
     """Search child chunks with hybrid (dense + BM25) retrieval and map to parents.
 
-    Logic flow: RRF-fuse dense and sparse prefetches over child chunks -> collect the
-    matched children's ``parent_id`` -> retrieve the parent records and return them in
-    fused-score order (best-matching child per parent).
+    Logic flow: RRF-fuse dense and sparse prefetches over child chunks, grouped
+    server-side by ``parent_id`` so exactly ``top_k`` *distinct* parents come back
+    (several children of the same parent no longer eat the result budget) ->
+    retrieve the parent records -> return them best first, each annotated with
+    the fused ``score`` and the best-matching child text (``matched_text``).
 
     Parameters
     ----------
@@ -33,17 +45,21 @@ async def hybrid_query(
     query_vector : list[float]
         Dense query vector.
     top_k : int
-        Number of parent results to return (default 10).
-    prefetch_k : int
-        Per-vector-space candidate count before fusion (default 20).
+        Number of distinct parent results to return (default 10).
+    prefetch_k : int | None
+        Per-vector-space candidate count before fusion; defaults to
+        ``max(50, 5 * top_k)`` so grouping has enough candidates.
     source : str | None
-        If given, only match children from this source (filtered server-side).
+        If given, only match children from this source file (server-side filter
+        on ``source_file``, or ``source`` for points stored by older versions).
 
     Returns
     -------
     list[dict]
-        Payloads of the matched parent records, best first.
+        Payloads of the matched parent records, best first, with extra keys
+        ``score`` and ``matched_text``.
     """
+    prefetch_k = prefetch_k or max(50, 5 * top_k)
     sparse = next(
         iter(
             await asyncio.to_thread(
@@ -54,39 +70,50 @@ async def hybrid_query(
     sparse_vector = models.SparseVector(
         indices=sparse.indices.tolist(), values=sparse.values.tolist()
     )
-    query_filter = models.Filter(
-        must=[
-            models.FieldCondition(
-                key="chunk_type", match=models.MatchValue(value="child")
-            )
-        ]
-    )
+    must: list = [
+        models.FieldCondition(key="chunk_type", match=models.MatchValue(value="child"))
+    ]
     if source:
         # filter server-side, not after limiting to top_k (avoids dropping valid hits)
-        query_filter.must.append(
-            models.FieldCondition(key="source", match=models.MatchValue(value=source))
-        )
-    results = await client.query_points(
+        must.append(_source_filter(source))
+    query_filter = models.Filter(must=must)
+    result = await client.query_points_groups(
         collection_name=collection,
+        group_by="parent_id",
         query=models.FusionQuery(fusion=models.Fusion.RRF),
         prefetch=[
-            models.Prefetch(query=query_vector, using="dense", limit=prefetch_k),
+            models.Prefetch(
+                query=query_vector, using="dense", limit=prefetch_k, filter=query_filter
+            ),
             models.Prefetch(
                 query=sparse_vector,
                 using="sparse",
                 limit=prefetch_k,
+                filter=query_filter,
             ),
         ],
         query_filter=query_filter,
         limit=top_k,
+        group_size=1,
+        with_payload=True,
     )
-    score_by_parent: dict[str, float] = {}
-    for p in results.points:
-        pid = p.payload.get("parent_id")
-        if pid and (pid not in score_by_parent or p.score > score_by_parent[pid]):
-            score_by_parent[pid] = p.score
-    if not score_by_parent:
+    best: dict[str, tuple[float, str]] = {}
+    order: list[str] = []
+    for group in result.groups:
+        if not group.hits:
+            continue
+        hit = group.hits[0]
+        pid = str(group.id)
+        best[pid] = (hit.score, (hit.payload or {}).get("text", ""))
+        order.append(pid)
+    if not order:
         return []
-    parents = await client.retrieve(collection, ids=list(score_by_parent))
-    parents.sort(key=lambda p: -score_by_parent.get(p.id, 0.0))
-    return [p.payload for p in parents]
+    parents = {str(p.id): p for p in await client.retrieve(collection, ids=order)}
+    out = []
+    for pid in order:
+        parent = parents.get(pid)
+        if parent is None:
+            continue
+        score, matched = best[pid]
+        out.append({**parent.payload, "score": score, "matched_text": matched})
+    return out
