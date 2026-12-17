@@ -7,14 +7,13 @@ Logic flow:
        and emit one child record per chunk.
 """
 
-import tiktoken
 from pysbd import Segmenter
 
 from chunkflow.common.records import Section, child_record, parent_record
+from chunkflow.common.tokens import encode as _encode
 
 PARENT_TOKENS = 2000
 CHILD_TOKENS = 1000
-_ENC = tiktoken.get_encoding("cl100k_base")
 _SEG = Segmenter(language="en", clean=False)
 
 
@@ -46,24 +45,24 @@ def chunk_sections(
             sections[0],
             text,
             url_map.get(sections[0].source_file),
-            len(_ENC.encode(text)),
+            len(_encode(text)),
         )
         records.append(parent)
         for index, unit in enumerate(
             u.strip() for u in (s.text for s in sections) if u.strip()
         ):
-            records.append(child_record(parent, unit, index, len(_ENC.encode(unit))))
+            records.append(child_record(parent, unit, index, len(_encode(unit))))
         return records
     for group in _parent_groups(sections):
         text = " ".join(s.text for s in group).strip()
-        tokens = _ENC.encode(text)
+        tokens = _encode(text)
         if not tokens:
             continue
         first = group[0]
         parent = parent_record(first, text, url_map.get(first.source_file), len(tokens))
         records.append(parent)
         for index, chunk in enumerate(_split_sentences(text)):
-            records.append(child_record(parent, chunk, index, len(_ENC.encode(chunk))))
+            records.append(child_record(parent, chunk, index, len(_encode(chunk))))
     return records
 
 
@@ -83,7 +82,7 @@ def _parent_groups(sections: list[Section]) -> list[list[Section]]:
     list[list[Section]]
         Groups of sections, each to become one parent record.
     """
-    counts = [(s, len(_ENC.encode(s.text))) for s in sections]
+    counts = [(s, len(_encode(s.text))) for s in sections]
     groups: list[list[Section]] = []
     current: list[Section] = []
     current_tokens = 0
@@ -132,13 +131,13 @@ def _split_sentences(text: str) -> list[str]:
     buf: list[str] = []
     buf_tokens = 0
     for sentence in sentences:
-        n = len(_ENC.encode(sentence))
+        n = len(_encode(sentence))
         # shortcut: a single sentence longer than CHILD_TOKENS is kept whole (chunk
         # exceeds the budget); hard-split it when over-budget run-ons matter
         if buf and buf_tokens + n > CHILD_TOKENS:
             chunks.append(" ".join(buf))
             buf = [buf[-1]]
-            buf_tokens = len(_ENC.encode(buf[0]))
+            buf_tokens = len(_encode(buf[0]))
         buf.append(sentence)
         buf_tokens += n
     if buf:
