@@ -9,7 +9,7 @@ from qdrant_client import AsyncQdrantClient
 
 from chunkflow.chunker.chunk import chunk_sections
 from chunkflow.common.records import Section
-from chunkflow.embedder.embed import _embed, embed_records, make_client
+from chunkflow.embedder.embed import embed_query, embed_records, make_client
 from chunkflow.ingester.ingest import _dim, _ensure_collection, ingest
 from chunkflow.ingester.retrieve import hybrid_query
 
@@ -81,7 +81,7 @@ async def qdrant_find(
     if not await qdrant.collection_exists(COLLECTION):
         return []
 
-    query_vector = await asyncio.to_thread(_embed, embedder, query)
+    query_vector = await asyncio.to_thread(embed_query, embedder, query)
     results = await hybrid_query(
         qdrant, COLLECTION, query, query_vector, top_k=limit, source=source
     )
