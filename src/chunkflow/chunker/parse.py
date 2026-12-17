@@ -1,4 +1,4 @@
-"""File parsing: turn .md/.pdf files into ordered Section objects with heading paths.
+"""File parsing: turn documents and code into ordered Section objects with heading paths.
 
 Logic flow:
     - Markdown: walk CommonMark tokens; every heading starts a new section and builds
@@ -6,53 +6,58 @@ Logic flow:
     - PDF: extract text blocks per page, drop page numbers/repeated headers, use font
       size to detect headings and reconstruct the same section/heading structure.
     - Code: for Python, split at top-level functions/classes (whole semantic units);
-      other supported code files become a single whole section.
+      other supported code files become a single whole section (split later at
+      blank lines if larger than a child budget).
+    - Other formats (txt, rst, tex, html, docx, pptx, xlsx, csv/tsv, ipynb): see
+      ``formats.py``; they are converted to Markdown first.
 """
 
 import ast
 import re
 import statistics
+import textwrap
 from collections import Counter
 from pathlib import Path
 
 import pymupdf
 from markdown_it import MarkdownIt
 
+from chunkflow.chunker.formats import PARSERS
 from chunkflow.common.records import Section
 
 _MD = MarkdownIt("commonmark").enable("table")
 _HEADING_MAX_LEN = 80
 
-# Python/Rust-style defs get real top-level splitting; the rest become one whole unit.
+# Python gets AST top-level splitting; other code is split at blank lines when large.
 CODE_SUFFIXES = {
-    ".py",
-    ".pyi",
-    ".c",
-    ".h",
-    ".cpp",
-    ".cc",
-    ".cxx",
-    ".hpp",
-    ".hh",
-    ".java",
-    ".js",
-    ".ts",
-    ".jsx",
-    ".tsx",
-    ".rs",
-    ".go",
-    ".rb",
-    ".php",
-    ".sh",
-    ".jl",
-    ".kt",
-    ".swift",
-}
-SUPPORTED_SUFFIXES = {".md", ".mdx", ".pdf"} | CODE_SUFFIXES
+    # compiled / general purpose
+    ".py", ".pyi", ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".cu",
+    ".java", ".kt", ".kts", ".scala", ".groovy", ".cs", ".fs", ".go", ".rs",
+    ".swift", ".dart", ".zig", ".nim", ".hs", ".ml", ".ex", ".exs", ".erl",
+    ".clj", ".lua", ".pl", ".rb", ".php", ".jl", ".r", ".m",
+    ".f", ".for", ".f90", ".f95", ".f03",
+    # web
+    ".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".vue", ".svelte",
+    ".css", ".scss", ".sass", ".less",
+    # shell / build / data definition
+    ".sh", ".bash", ".zsh", ".fish", ".ps1", ".bat", ".cmake", ".mk",
+    ".sql", ".proto", ".graphql", ".tf",
+    # configuration
+    ".yaml", ".yml", ".toml", ".ini", ".cfg",
+}  # fmt: skip
+CODE_FILENAMES = {"Dockerfile", "Containerfile", "Makefile", "Jenkinsfile"}
+DOC_SUFFIXES = {".md", ".mdx", ".markdown", ".pdf"} | set(PARSERS)
+SUPPORTED_SUFFIXES = DOC_SUFFIXES | CODE_SUFFIXES
+
+
+def is_supported(path: str | Path) -> bool:
+    """True if ``path`` can be parsed by :func:`parse_file`."""
+    p = Path(path)
+    return p.suffix.lower() in SUPPORTED_SUFFIXES or p.name in CODE_FILENAMES
 
 
 def parse_file(path: str | Path, source_name: str | None = None) -> list[Section]:
-    """Parse a single .md or .pdf file into sections.
+    """Parse a single supported file into sections (see ``SUPPORTED_SUFFIXES``).
 
     Parameters
     ----------
@@ -71,16 +76,18 @@ def parse_file(path: str | Path, source_name: str | None = None) -> list[Section
     Raises
     ------
     ValueError
-        If the file suffix is not ``.md`` or ``.pdf``.
+        If the file type is not supported.
     """
     p = Path(path)
     source = source_name if source_name is not None else p.as_posix()
     suffix = p.suffix.lower()
-    if suffix == ".md" or suffix == ".mdx":
+    if suffix in (".md", ".mdx", ".markdown"):
         return _parse_md(p, source, group_sections=True)
     if suffix == ".pdf":
         return _parse_pdf(p, source)
-    if suffix in CODE_SUFFIXES:
+    if suffix in PARSERS:
+        return PARSERS[suffix](p, source)
+    if suffix in CODE_SUFFIXES or p.name in CODE_FILENAMES:
         return _parse_code(p, source)
     raise ValueError(f"unsupported file type: {p.suffix}")
 
@@ -151,7 +158,7 @@ def markdown_sections(
     buf: list[str] = []
 
     def flush() -> None:
-        body = "\n\n".join(b for b in buf if b.strip()).strip()
+        body = "\n\n".join(b for b in buf if b.strip()).strip("\n")
         if body:
             sections.append(
                 Section(
@@ -180,6 +187,8 @@ def markdown_sections(
             block = "\n".join(lines[tok.map[0] : tok.map[1]]).strip("\n")
             if tok.type == "html_block":
                 block = _clean_html(block)
+            elif tok.type == "code_block":  # indented code -> fenced (atomic)
+                block = "```\n" + textwrap.dedent(block) + "\n```"
             elif (
                 mdx
                 and tok.type == "paragraph_open"
