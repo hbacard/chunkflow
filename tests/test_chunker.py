@@ -155,3 +155,18 @@ def test_nonpython_code_is_whole_chunk(tmp_path):
     assert len(parents) == 1
     assert len(children) == 1
     assert children[0]["text"] == parents[0]["text"]
+
+
+def test_special_token_text_does_not_crash():
+    from chunkflow.common.records import Section
+
+    sections = [Section("A doc mentioning <|endoftext|> literally.", "A", 1, "x.md")]
+    records = chunk_sections(sections)
+    assert any("<|endoftext|>" in r["text"] for r in records)
+
+
+def test_offline_token_fallback(monkeypatch):
+    from chunkflow.common import tokens
+
+    monkeypatch.setattr(tokens, "_encoder", lambda: None)
+    assert tokens.count_tokens("hello world, this is a test") > 0
