@@ -8,6 +8,8 @@ from pathlib import Path
 from fastembed import SparseTextEmbedding
 from qdrant_client import AsyncQdrantClient, models
 
+from chunkflow.common.records import contextual_text
+
 DEFAULT_COLLECTION = "chunkflow"
 DEFAULT_DIM = 768
 SPARSE_MODEL = "Qdrant/bm25"
@@ -141,7 +143,7 @@ def _points(records: list[dict], dim: int) -> list[models.PointStruct]:
     children = [r for r in records if r["chunk_type"] == "child"]
     sparse_by_id = {}
     if children:
-        embeddings = _sparse_embedder().embed([r["text"] for r in children])
+        embeddings = _sparse_embedder().embed([contextual_text(r) for r in children])
         sparse_by_id = {
             r["id"]: models.SparseVector(
                 indices=e.indices.tolist(), values=e.values.tolist()

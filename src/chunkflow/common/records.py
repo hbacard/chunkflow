@@ -1,6 +1,7 @@
 """Shared data model and record builders for the chunk pipeline."""
 
 import hashlib
+import os
 import uuid
 from dataclasses import dataclass
 
@@ -107,3 +108,32 @@ def child_record(parent: dict, text: str, child_index: int, token_count: int) ->
         "child_index": child_index,
         "token_count": token_count,
     }
+
+
+def contextual_text(record: dict) -> str:
+    """Text actually embedded (dense) and indexed (BM25) for a child record.
+
+    A child chunk alone often lacks the words that identify it ("Run the command
+    below" says nothing about *what* is installed). Prefixing it with its document
+    and section path ("guide.md > Installation > Linux") puts that context into
+    both vectors, which markedly improves recall on short or pronoun-heavy chunks.
+    The stored ``text`` payload is left untouched. Disable with
+    ``CHUNKFLOW_CONTEXTUAL=0``.
+
+    Parameters
+    ----------
+    record : dict
+        A chunk record with ``text`` and optional ``source_file``/``heading_path``.
+
+    Returns
+    -------
+    str
+        ``"<source> > <heading path>\\n\\n<text>"`` (or the bare text if disabled).
+    """
+    text = record["text"]
+    if os.environ.get("CHUNKFLOW_CONTEXTUAL", "1").lower() in ("0", "false", "no"):
+        return text
+    header = " > ".join(
+        p for p in (record.get("source_file"), record.get("heading_path")) if p
+    )
+    return f"{header}\n\n{text}" if header else text
