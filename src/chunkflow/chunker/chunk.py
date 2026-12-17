@@ -1,24 +1,38 @@
 """Parent-child chunking: group sections into parent records, split text into child records.
 
 Logic flow:
-    1. Group consecutive sections into parent groups bounded by PARENT_TOKENS.
-    2. Emit one parent record per group with its token count.
-    3. Split each parent text into sentence-aligned child chunks bounded by CHILD_TOKENS
-       and emit one child record per chunk.
+    1. Group consecutive sections into parent groups bounded by ``parent_tokens``.
+    2. Emit one parent record per group (Markdown text, one heading line per
+       section so the LLM sees the structure of what it receives).
+    3. Split each *section* of the group into structure-aware child chunks bounded
+       by ``child_tokens``: blocks (paragraphs, lists, tables, code, math) are packed
+       whole; an oversized block is cut along its seams (sentences, list items,
+       table rows with the header repeated, code lines). Consecutive children share
+       a small sentence overlap. Children never span two sections, so each child
+       carries its own exact ``heading_path`` / ``page_number``.
 """
 
-from pysbd import Segmenter
-
+from chunkflow.chunker.blocks import (
+    atoms,
+    block_kind,
+    sentences,
+    split_blocks,
+    split_oversized,
+)
 from chunkflow.common.records import Section, child_record, parent_record
-from chunkflow.common.tokens import encode as _encode
+from chunkflow.common.tokens import count_tokens
 
 PARENT_TOKENS = 2000
-CHILD_TOKENS = 1000
-_SEG = Segmenter(language="en", clean=False)
+CHILD_TOKENS = 400
+CHILD_OVERLAP = 50
 
 
 def chunk_sections(
-    sections: list[Section], url_map: dict[str, str] | None = None
+    sections: list[Section],
+    url_map: dict[str, str] | None = None,
+    parent_tokens: int = PARENT_TOKENS,
+    child_tokens: int = CHILD_TOKENS,
+    overlap_tokens: int = CHILD_OVERLAP,
 ) -> list[dict]:
     """Turn document sections into parent/child chunk records.
 
@@ -28,6 +42,14 @@ def chunk_sections(
         Sections of a single document, in reading order.
     url_map : dict[str, str] | None
         Optional mapping of source file name to source URL.
+    parent_tokens : int
+        Token budget of a parent (the context returned to the LLM).
+    child_tokens : int
+        Token budget of a child (the unit that is embedded and matched).
+        Smaller children give sharper matches; parents restore the context.
+    overlap_tokens : int
+        Maximum number of tokens of trailing sentences repeated at the start of
+        the next child of the same section (0 disables overlap).
 
     Returns
     -------
@@ -36,61 +58,82 @@ def chunk_sections(
     """
     url_map = url_map or {}
     records: list[dict] = []
-    if sections and sections[0].is_code:
-        # Code: one parent = whole file, one child per whole top-level unit.
-        text = " ".join(s.text for s in sections).strip()
-        if not text:
-            return records
-        parent = parent_record(
-            sections[0],
-            text,
-            url_map.get(sections[0].source_file),
-            len(_encode(text)),
-        )
-        records.append(parent)
-        for index, unit in enumerate(
-            u.strip() for u in (s.text for s in sections) if u.strip()
-        ):
-            records.append(child_record(parent, unit, index, len(_encode(unit))))
-        return records
-    for group in _parent_groups(sections):
-        text = " ".join(s.text for s in group).strip()
-        tokens = _encode(text)
-        if not tokens:
+    for group in _parent_groups(sections, parent_tokens):
+        text = _parent_text(group)
+        n_tokens = count_tokens(text)
+        if not n_tokens:
             continue
         first = group[0]
-        parent = parent_record(first, text, url_map.get(first.source_file), len(tokens))
+        parent = parent_record(first, text, url_map.get(first.source_file), n_tokens)
         records.append(parent)
-        for index, chunk in enumerate(_split_sentences(text)):
-            records.append(child_record(parent, chunk, index, len(_encode(chunk))))
+        index = 0
+        for section in group:
+            if section.is_code:
+                pieces = _code_children(section.text, child_tokens)
+            else:
+                pieces = split_children(section.text, child_tokens, overlap_tokens)
+            for piece in pieces:
+                records.append(
+                    child_record(
+                        parent,
+                        piece,
+                        index,
+                        count_tokens(piece),
+                        heading_path=section.heading_path,
+                        page_number=section.page_number,
+                    )
+                )
+                index += 1
     return records
 
 
-def _parent_groups(sections: list[Section]) -> list[list[Section]]:
+def _parent_text(group: list[Section]) -> str:
+    """Join a group's sections as Markdown, re-adding a heading per section."""
+    if group[0].is_code:
+        return "\n\n".join(s.text.strip("\n") for s in group).strip()
+    parts: list[str] = []
+    prev_heading = None
+    for s in group:
+        body = s.text.strip()
+        if s.heading_path and s.heading_path != prev_heading and len(group) > 1:
+            names = s.heading_path.split(" > ")
+            parts.append(f"{'#' * min(len(names), 6)} {names[-1]}")
+        prev_heading = s.heading_path
+        if body:
+            parts.append(body)
+    return "\n\n".join(parts).strip()
+
+
+def _parent_groups(
+    sections: list[Section], parent_tokens: int = PARENT_TOKENS
+) -> list[list[Section]]:
     """Group consecutive sections into token-bounded parent groups.
 
-    A section that has no page number or already exceeds PARENT_TOKENS forms its own
-    group. Otherwise sections accumulate until adding the next would exceed PARENT_TOKENS.
+    A standalone section (no page number and not marked mergeable) or one that
+    already exceeds ``parent_tokens`` forms its own group. Otherwise sections
+    accumulate until adding the next would exceed ``parent_tokens``.
 
     Parameters
     ----------
     sections : list[Section]
         Sections of a single document, in reading order.
+    parent_tokens : int
+        Token budget of a parent group.
 
     Returns
     -------
     list[list[Section]]
         Groups of sections, each to become one parent record.
     """
-    counts = [(s, len(_encode(s.text))) for s in sections]
     groups: list[list[Section]] = []
     current: list[Section] = []
     current_tokens = 0
-    for section, tokens in counts:
+    for section in sections:
+        tokens = count_tokens(section.text)
         merges_with_neighbors = section.is_code or section.group_sections
         if (
             section.page_number is None and not merges_with_neighbors
-        ) or tokens >= PARENT_TOKENS:
+        ) or tokens >= parent_tokens:
             if current:
                 groups.append(current)
                 current, current_tokens = [], 0
@@ -98,7 +141,7 @@ def _parent_groups(sections: list[Section]) -> list[list[Section]]:
         elif not current:
             current = [section]
             current_tokens = tokens
-        elif current_tokens + tokens > PARENT_TOKENS:
+        elif current_tokens + tokens > parent_tokens:
             groups.append(current)
             current = [section]
             current_tokens = tokens
@@ -110,36 +153,83 @@ def _parent_groups(sections: list[Section]) -> list[list[Section]]:
     return groups
 
 
-def _split_sentences(text: str) -> list[str]:
-    """Split text into sentence-aligned chunks bounded by CHILD_TOKENS.
+def _code_children(text: str, budget: int) -> list[str]:
+    """A code unit stays whole when it fits, else is cut at blank lines/lines."""
+    text = text.strip("\n")
+    if not text.strip():
+        return []
+    if count_tokens(text) <= budget:
+        return [text]
+    return split_oversized(text, budget, kind="code")
 
-    When a chunk is full, the next chunk starts with the previous chunk's last
-    sentence to preserve sentence boundaries across chunks.
+
+def split_children(
+    text: str, budget: int = CHILD_TOKENS, overlap: int = CHILD_OVERLAP
+) -> list[str]:
+    """Split Markdown text into structure-aware child chunks.
 
     Parameters
     ----------
     text : str
-        Text to split into child chunks.
+        Section text (Markdown).
+    budget : int
+        Maximum tokens per chunk (a single sentence longer than the budget is
+        cut into word windows).
+    overlap : int
+        Token budget of trailing prose sentences carried into the next chunk.
 
     Returns
     -------
     list[str]
-        Child chunks, each within CHILD_TOKENS tokens.
+        Child chunks in reading order.
     """
-    sentences = [s.strip() for s in _SEG.segment(text) if s.strip()]
+    # (text, kind, separator to the previous unit when they share a chunk)
+    units: list[tuple[str, str, str]] = []
+    for block in split_blocks(text):
+        kind = block_kind(block)
+        if count_tokens(block) <= budget:
+            units.append((block, kind, "\n\n"))
+        elif kind in ("prose", "list"):
+            joiner = " " if kind == "prose" else "\n"
+            for j, atom in enumerate(atoms(block, budget, kind)):
+                units.append((atom, kind, "\n\n" if j == 0 else joiner))
+        else:
+            units.extend(
+                (u, kind, "\n\n") for u in split_oversized(block, budget, kind)
+            )
+
     chunks: list[str] = []
-    buf: list[str] = []
-    buf_tokens = 0
-    for sentence in sentences:
-        n = len(_encode(sentence))
-        # shortcut: a single sentence longer than CHILD_TOKENS is kept whole (chunk
-        # exceeds the budget); hard-split it when over-budget run-ons matter
-        if buf and buf_tokens + n > CHILD_TOKENS:
-            chunks.append(" ".join(buf))
-            buf = [buf[-1]]
-            buf_tokens = len(_encode(buf[0]))
-        buf.append(sentence)
-        buf_tokens += n
+    buf = ""
+    size = 0
+    last_kind = "prose"
+    for unit, kind, sep in units:
+        n = count_tokens(unit)
+        if buf and size + n > budget:
+            chunks.append(buf)
+            tail = ""
+            if last_kind == "prose":
+                tail = _overlap_tail(buf.rsplit("\n\n", 1)[-1], overlap)
+            buf, size = "", 0
+            if tail and count_tokens(tail) + n <= budget:
+                buf, size = tail, count_tokens(tail)
+        buf = f"{buf}{sep}{unit}" if buf else unit
+        size += n
+        last_kind = kind
     if buf:
-        chunks.append(" ".join(buf))
+        chunks.append(buf)
     return chunks
+
+
+def _overlap_tail(block: str, overlap: int) -> str:
+    """Trailing whole sentences of ``block`` totalling at most ``overlap`` tokens."""
+    if overlap <= 0:
+        return ""
+    tail: list[str] = []
+    size = 0
+    for sentence in reversed(sentences(block)):
+        n = count_tokens(sentence)
+        if size + n > overlap:
+            break
+        tail.insert(0, sentence)
+        size += n
+    return " ".join(tail)

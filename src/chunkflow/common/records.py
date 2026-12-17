@@ -77,7 +77,14 @@ def parent_record(
     }
 
 
-def child_record(parent: dict, text: str, child_index: int, token_count: int) -> dict:
+def child_record(
+    parent: dict,
+    text: str,
+    child_index: int,
+    token_count: int,
+    heading_path: str | None = None,
+    page_number: int | None = None,
+) -> dict:
     """Build a child chunk record linked to its parent record.
 
     Parameters
@@ -90,6 +97,11 @@ def child_record(parent: dict, text: str, child_index: int, token_count: int) ->
         Zero-based index of the child within its parent.
     token_count : int
         Number of tokens in the child text.
+    heading_path : str | None
+        Heading path of the section the child comes from (defaults to the
+        parent's, which is the path of the parent's *first* section).
+    page_number : int | None
+        Page of the section the child comes from (defaults to the parent's).
 
     Returns
     -------
@@ -102,8 +114,10 @@ def child_record(parent: dict, text: str, child_index: int, token_count: int) ->
         "chunk_type": "child",
         "source_file": parent["source_file"],
         "source_url": parent["source_url"],
-        "page_number": parent["page_number"],
-        "heading_path": parent["heading_path"],
+        "page_number": parent["page_number"] if page_number is None else page_number,
+        "heading_path": parent["heading_path"]
+        if heading_path is None
+        else heading_path,
         "parent_id": parent["id"],
         "child_index": child_index,
         "token_count": token_count,

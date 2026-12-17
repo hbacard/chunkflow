@@ -10,6 +10,7 @@ Logic flow:
 """
 
 import ast
+import re
 import statistics
 from collections import Counter
 from pathlib import Path
@@ -19,7 +20,7 @@ from markdown_it import MarkdownIt
 
 from chunkflow.common.records import Section
 
-_MD = MarkdownIt("commonmark")
+_MD = MarkdownIt("commonmark").enable("table")
 _HEADING_MAX_LEN = 80
 
 # Python/Rust-style defs get real top-level splitting; the rest become one whole unit.
@@ -84,37 +85,77 @@ def parse_file(path: str | Path, source_name: str | None = None) -> list[Section
     raise ValueError(f"unsupported file type: {p.suffix}")
 
 
-def _parse_md(path: Path, source: str, group_sections: bool = False) -> list[Section]:
-    """Parse a Markdown file into sections using the heading structure.
+_FRONT_MATTER = re.compile(r"\A(---|\+\+\+)\s*\n(.*?)\n\1\s*(\n|\Z)", re.DOTALL)
+_MDX_ESM = re.compile(r"^\s*(import|export)\s")
+_DATA_URI = re.compile(r"\(data:[^)]{64,}\)")
+_HTML_TAG = re.compile(r"<[^>]+>")
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+def _strip_front_matter(text: str) -> tuple[str, str | None]:
+    """Remove a leading YAML (``---``) / TOML (``+++``) front matter block.
+
+    Returns the remaining text and the front matter ``title`` if any.
+    """
+    m = _FRONT_MATTER.match(text)
+    if not m:
+        return text, None
+    title = None
+    for line in m.group(2).splitlines():
+        key, _, value = line.partition(":" if m.group(1) == "---" else "=")
+        if key.strip().lower() == "title" and value.strip():
+            title = value.strip().strip("'\"")
+            break
+    return text[m.end() :], title
+
+
+def _clean_html(block: str) -> str:
+    """Keep only the text of a raw HTML/JSX block (tags and comments dropped)."""
+    text = _HTML_TAG.sub(" ", _HTML_COMMENT.sub("", block))
+    return "\n".join(" ".join(line.split()) for line in text.splitlines()).strip()
+
+
+def markdown_sections(
+    text: str, source: str, group_sections: bool = True, mdx: bool = False
+) -> list[Section]:
+    """Split Markdown source into heading-delimited sections, keeping structure.
+
+    Each top-level block (paragraph, list, fenced code, table, block quote, HTML)
+    is copied *verbatim* from the source using markdown-it line maps, so tables,
+    code fences, ``$$`` math and image references survive intact. Front matter is
+    removed (its ``title`` becomes the root heading), base64 data-URI images are
+    collapsed, and for MDX the ESM ``import``/``export`` lines are dropped and
+    JSX/HTML blocks are reduced to their text.
 
     Parameters
     ----------
-    path : Path
-        Path to the .md file.
+    text : str
+        Markdown source.
     source : str
         Value recorded as each section's ``source_file`` metadata.
     group_sections : bool
-        True to mark sections so the chunker merges them into larger parents
-        (used for .md and .mdx). When False, each section stays its own parent
-        group.
+        True to let the chunker merge small sections into larger parents.
+    mdx : bool
+        Apply the MDX clean-ups described above.
 
     Returns
     -------
     list[Section]
         Sections ordered as they appear, heading path reflects nesting level.
     """
-    tokens = _MD.parse(path.read_text(encoding="utf-8"))
+    text, title = _strip_front_matter(text)
+    lines = text.splitlines()
+    tokens = _MD.parse(text)
     sections: list[Section] = []
-    stack: list[tuple[int, str]] = []
+    stack: list[tuple[int, str]] = [(0, title)] if title else []
     buf: list[str] = []
-    pending: int | None = None
 
     def flush() -> None:
-        text = " ".join(buf).strip()
-        if text:
+        body = "\n\n".join(b for b in buf if b.strip()).strip()
+        if body:
             sections.append(
                 Section(
-                    text,
+                    body,
                     " > ".join(h for _, h in stack),
                     None,
                     source,
@@ -123,22 +164,60 @@ def _parse_md(path: Path, source: str, group_sections: bool = False) -> list[Sec
             )
         buf.clear()
 
-    for tok in tokens:
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
         if tok.type == "heading_open":
             flush()
-            pending = int(tok.tag[1])
-        elif tok.type == "inline":
-            if pending is not None:
-                while stack and stack[-1][0] >= pending:
-                    stack.pop()
-                stack.append((pending, tok.content.strip()))
-                pending = None
-            else:
-                buf.append(tok.content)
-        elif tok.type == "heading_close":
-            pending = None
+            level = int(tok.tag[1])
+            heading = tokens[i + 1].content.strip() if i + 1 < len(tokens) else ""
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            stack.append((level, heading))
+            i += 3
+            continue
+        if tok.level == 0 and tok.map is not None and tok.nesting >= 0:
+            block = "\n".join(lines[tok.map[0] : tok.map[1]]).strip("\n")
+            if tok.type == "html_block":
+                block = _clean_html(block)
+            elif (
+                mdx
+                and tok.type == "paragraph_open"
+                and all(
+                    _MDX_ESM.match(line) or not line.strip()
+                    for line in block.splitlines()
+                )
+            ) or tok.type == "hr":
+                block = ""
+            buf.append(_DATA_URI.sub("(data:…)", block))
+        i += 1
     flush()
     return sections
+
+
+def _parse_md(path: Path, source: str, group_sections: bool = False) -> list[Section]:
+    """Parse a Markdown/MDX file into sections using the heading structure.
+
+    Parameters
+    ----------
+    path : Path
+        Path to the .md/.mdx file.
+    source : str
+        Value recorded as each section's ``source_file`` metadata.
+    group_sections : bool
+        True to mark sections so the chunker merges them into larger parents.
+
+    Returns
+    -------
+    list[Section]
+        Sections ordered as they appear, heading path reflects nesting level.
+    """
+    return markdown_sections(
+        path.read_text(encoding="utf-8", errors="replace"),
+        source,
+        group_sections=group_sections,
+        mdx=path.suffix.lower() == ".mdx",
+    )
 
 
 def _parse_code(path: Path, source: str) -> list[Section]:
