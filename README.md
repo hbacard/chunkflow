@@ -6,10 +6,16 @@
 [![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue.svg)](pyproject.toml)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24350590.svg)](https://doi.org/10.5281/zenodo.24350590)
 
-A 3-stage parent-child chunking pipeline for Markdown/PDF documents, backed by
-Qdrant hybrid search.
+A parent-child chunking pipeline for documents (Markdown, PDF, Word,
+PowerPoint, Excel, LaTeX, HTML, notebooks, …) and source code, backed by Qdrant
+hybrid search.
 
-- **Stage 1 (chunk):** split docs into parent (section) + child (token-windowed chunk) records → `chunks.json`
+```bash
+chunkflow run --input docs/                 # chunk + embed + ingest
+chunkflow search "how do I install it?"     # hybrid search
+```
+
+- **Stage 1 (chunk):** split docs into parent (section group) + child (structure-aware chunk) records → `chunks.json`
 - **Stage 2 (embed):** embed child texts via an OpenAI-compatible `/v1/embeddings` API → `embedded_chunks.json`
 - **Stage 3 (ingest):** upsert records into Qdrant; parents stored once with zero vectors, children with dense + sparse (BM25, computed client-side via fastembed) vectors
 
@@ -46,10 +52,57 @@ No `.env` is required — Compose falls back to the defaults in
 [Environment variables](#environment-variables). Copy `.env.example` to `.env`
 only to override them.
 
-## Ingest documents via the CLI (3 stages)
+## Quick start
 
-The pipeline runs locally with PDM and ingests documents into the shared Qdrant
-collection in three stages:
+```bash
+chunkflow run --input samples          # index a directory (or a single file)
+chunkflow search "configure the embedding model"
+chunkflow search "resolution" --source report.pdf --limit 3 --json
+chunkflow formats                      # list supported file types
+```
+
+`run` chunks, embeds and upserts in one go (`--save-chunks out.json` keeps the
+records). Re-running it on an edited corpus replaces the stale chunks of the
+re-indexed files (`--no-replace` to keep them). Hidden directories, virtualenvs,
+`node_modules` and build directories are skipped, and a file that fails to parse
+is reported and skipped instead of stopping the run.
+
+**No Docker?** `--url` (or `QDRANT_URL`) also accepts a local directory: Qdrant
+then runs embedded in the process, which is enough for small/medium corpora:
+
+```bash
+chunkflow run --input docs --url ./qdrant_data
+chunkflow search "installation" --url ./qdrant_data
+```
+
+Tuning: `--child-tokens` (default 400, the unit that is embedded and matched),
+`--parent-tokens` (default 2000, the context returned to the LLM) and
+`--overlap` (default 50 tokens of sentence overlap between children).
+
+## Supported formats
+
+| Format | Extensions | What is preserved |
+|---|---|---|
+| Markdown / MDX | `.md` `.markdown` `.mdx` | heading tree, code fences, tables, `$$` math, images; front matter `title`; MDX imports/JSX stripped |
+| PDF | `.pdf` | font-size heading tree, tables → Markdown, figures + captions, two-column order, page numbers; OCR of scanned pages with `CHUNKFLOW_PDF_OCR=1` (Tesseract) |
+| Word | `.docx` | Title/Heading styles, lists, tables, image alt text, equations (as text) |
+| PowerPoint | `.pptx` | one section per slide (title, bullets, tables, image alt text, speaker notes) |
+| Excel / CSV | `.xlsx` `.csv` `.tsv` | one Markdown table per sheet, split by rows with the header repeated |
+| LaTeX | `.tex` | `\section`… tree, equations kept as LaTeX, `tabular` → tables, figures → captions |
+| HTML | `.html` `.htm` `.xhtml` | headings, lists, `<pre>`, tables, image alt; scripts/nav/footer dropped |
+| reStructuredText | `.rst` | heading tree, code blocks, images |
+| Notebooks | `.ipynb` | markdown cells, code cells, short text outputs |
+| Plain text | `.txt` | paragraphs |
+| Code & config | `.py` `.c` `.cpp` `.java` `.js` `.ts` `.go` `.rs` `.jl` `.f90` `.sql` `.sh` `.yaml` `.toml` … `Dockerfile` `Makefile` | whole top-level units (Python via AST), long units split at blank lines |
+
+Not supported yet (see [`docs/improvements.md`](docs/improvements.md)): legacy
+binary Office (`.doc` `.ppt` `.xls`), OpenDocument (`.odt` `.odp` `.ods`), `.rtf`,
+`.epub`, e-mails, standalone images, audio/video, JSON/XML data files.
+
+## Ingest documents step by step (3 stages)
+
+The same pipeline can be run stage by stage, with JSON files in between (useful
+to inspect chunks or embed on another machine):
 
 ```bash
 chunkflow chunk  --input samples --output chunks.json --url-mapping url_mapping.json
@@ -140,6 +193,13 @@ variables or an optional `.env` file (see [Install & start the database](#instal
 | `EMBEDDING_DIM` | `768` | ingest |
 | `QDRANT_URL` | `http://localhost:6333` | ingest, MCP server |
 | `COLLECTION_NAME` | `docs_rag` | ingest, MCP server |
+| `EMBEDDING_QUERY_PREFIX` / `EMBEDDING_DOC_PREFIX` | auto from the model name (EmbeddingGemma, nomic, e5, bge, mxbai, arctic, Qwen3) | embed, search, MCP |
+| `CHUNKFLOW_CONTEXTUAL` | `1` — prefix each chunk with `file > section path` before embedding/BM25 | embed, ingest |
+| `CHUNKFLOW_LANG` | `en` — sentence splitting, BM25 stemming/stop words, OCR language (`fr`, `de`, …) | chunk, ingest, MCP |
+| `CHUNKFLOW_PDF_OCR` | `0` — `1` to OCR scanned PDF pages (needs Tesseract + language packs) | chunk |
+
+`EMBEDDING_DIM` is only needed when the collection is created by the MCP server;
+the CLI infers it from the vectors.
 
 > Inside the compose stack, `EMBEDDING_BASE_URL` defaults to
 > `http://host.docker.internal:11434` (to reach your host's Ollama from a
@@ -161,6 +221,7 @@ Ingester tests skip when Qdrant is not running.
 - [`docs/plan.md`](docs/plan.md) — architecture, JSON contract, retrieval flow
 - [`docs/implementation_milestones.md`](docs/implementation_milestones.md) — build milestones
 - [`docs/api.md`](docs/api.md) — API reference (CLI, modules, MCP tools)
+- [`docs/improvements.md`](docs/improvements.md) — retrieval/format review, unsupported formats, roadmap for tables, maths and images
 - [`samples/installation-guide.md`](samples/installation-guide.md) — sample input
 
 ## Citation
