@@ -13,6 +13,8 @@ Logic flow:
 """
 
 import ast
+import logging
+import os
 import re
 import statistics
 import textwrap
@@ -22,10 +24,11 @@ from pathlib import Path
 import pymupdf
 from markdown_it import MarkdownIt
 
-from chunkflow.chunker.formats import PARSERS
+from chunkflow.chunker.formats import PARSERS, md_table
 from chunkflow.common.records import Section
 
 _MD = MarkdownIt("commonmark").enable("table")
+log = logging.getLogger(__name__)
 _HEADING_MAX_LEN = 80
 
 # Python gets AST top-level splitting; other code is split at blank lines when large.
@@ -364,8 +367,124 @@ def _parse_pdf(path: Path, source: str) -> list[Section]:
         doc.close()
 
 
+def _pdf_tables(page: pymupdf.Page) -> list[tuple[pymupdf.Rect, str]]:
+    """Detect tables on a page and render them as Markdown pipe tables."""
+    try:
+        found = page.find_tables()
+    except Exception as exc:  # noqa: BLE001 - table detection is best effort
+        log.debug("table detection failed on page %s: %s", page.number, exc)
+        return []
+    out = []
+    for tab in found.tables:
+        rows = [[c or "" for c in row] for row in tab.extract()]
+        if len(rows) >= 2 and max(len(r) for r in rows) >= 2:
+            md = md_table(rows)
+            if md:
+                out.append((pymupdf.Rect(tab.bbox), md))
+    return out
+
+
+def _inside(bbox, rects: list) -> bool:
+    r = pymupdf.Rect(bbox)
+    c = pymupdf.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+    return any(c in t for t in rects)
+
+
+def _reading_order(items: list[dict], width: float) -> list[dict]:
+    """Order page items, handling two-column layouts.
+
+    Items are sorted top to bottom; when the page looks two-column (enough
+    blocks entirely in each half), consecutive half-width items are grouped
+    into bands and each band is read left column first, then right column.
+    Full-width items (titles, wide tables/figures) delimit the bands.
+    """
+    items = sorted(items, key=lambda it: (round(it["bbox"][1], 1), it["bbox"][0]))
+    mid, tol = width / 2, width * 0.03
+    left = [it for it in items if it["bbox"][2] <= mid + tol]
+    right = [it for it in items if it["bbox"][0] >= mid - tol]
+    if len(left) < 3 or len(right) < 3:
+        return items
+    ordered: list[dict] = []
+    band: list[dict] = []
+
+    def flush() -> None:
+        ordered.extend(it for it in band if it["bbox"][2] <= mid + tol)
+        ordered.extend(it for it in band if it["bbox"][2] > mid + tol)
+        band.clear()
+
+    for it in items:
+        x0, _, x1, _ = it["bbox"]
+        if x1 > mid + tol and x0 < mid - tol:  # full width
+            flush()
+            ordered.append(it)
+        else:
+            band.append(it)
+    flush()
+    return ordered
+
+
+_CAPTION = re.compile(
+    r"^(fig\.?|figure|table|tab\.|tableau|graphique)\s*\d", re.IGNORECASE
+)
+
+
+def _page_items(page: pymupdf.Page, ocr: bool) -> tuple[list[dict], bool]:
+    """Extract ordered text/table/figure items of a page.
+
+    Returns the items and whether the page looks scanned (images, no text).
+    """
+    textpage = None
+    data = page.get_text("dict")
+    text_blocks = [b for b in data["blocks"] if b["type"] == 0 and b.get("lines")]
+    image_blocks = [b for b in data["blocks"] if b["type"] == 1]
+    area = abs(page.rect) or 1.0
+    img_area = sum(abs(pymupdf.Rect(b["bbox"])) for b in image_blocks)
+    scanned = not text_blocks and img_area > 0.3 * area
+    if scanned and ocr:
+        try:
+            textpage = page.get_textpage_ocr(full=True)
+            data = page.get_text("dict", textpage=textpage)
+            text_blocks = [
+                b for b in data["blocks"] if b["type"] == 0 and b.get("lines")
+            ]
+            image_blocks = []
+            scanned = False
+        except Exception as exc:  # noqa: BLE001 - Tesseract missing, etc.
+            log.warning("OCR failed on page %s: %s", page.number + 1, exc)
+    tables = [] if textpage is not None else _pdf_tables(page)
+    rects = [r for r, _ in tables]
+    items: list[dict] = []
+    for b in text_blocks:
+        if rects and _inside(b["bbox"], rects):
+            continue
+        lines = _dehyphenate(_block_lines(b))
+        text = " ".join(lines).strip()
+        if text:
+            size = max(sp["size"] for ln in b["lines"] for sp in ln["spans"])
+            items.append(
+                {"kind": "text", "bbox": b["bbox"], "size": size, "text": text}
+            )
+    for rect, md in tables:
+        items.append({"kind": "table", "bbox": tuple(rect), "size": 0.0, "text": md})
+    for k, b in enumerate(image_blocks, start=1):
+        r = pymupdf.Rect(b["bbox"])
+        if r.width < 60 or r.height < 60:  # icons, logos, bullets
+            continue
+        ref = f"page-{page.number + 1}-image-{k}"
+        items.append({"kind": "figure", "bbox": b["bbox"], "size": 0.0, "text": ref})
+    return _reading_order(items, page.rect.width), scanned
+
+
 def _parse_pdf_blocks(doc: pymupdf.Document, source: str) -> list[Section]:
     """Parse an opened PDF document into sections using font size to detect headings.
+
+    Logic flow: per page, detect tables (rendered as Markdown and removed from the
+    text flow), keep significant images as figure references (merged with an
+    adjacent "Figure N ..." caption), order everything in reading order (two-column
+    aware) -> drop page numbers and repeated headers/footers -> font-size heading
+    detection -> sections whose body is Markdown (one paragraph per text block).
+    Scanned pages (images without text) are OCRed when ``CHUNKFLOW_PDF_OCR=1``
+    and Tesseract is installed, otherwise reported in a warning.
 
     Parameters
     ----------
@@ -380,37 +499,68 @@ def _parse_pdf_blocks(doc: pymupdf.Document, source: str) -> list[Section]:
         Sections ordered as they appear, with page numbers.
     """
     n_pages = doc.page_count
-    raw: list[tuple[int, float, str]] = []
+    ocr = os.environ.get("CHUNKFLOW_PDF_OCR", "0").lower() in ("1", "true", "yes")
+    raw: list[tuple[int, dict]] = []
+    scanned_pages: list[int] = []
     for page in doc:
-        for b in page.get_text("dict")["blocks"]:
-            if b["type"] != 0 or not b["lines"]:
-                continue
-            lines = _dehyphenate(_block_lines(b))
-            text = " ".join(lines).strip()
-            if not text:
-                continue
-            size = max(s["size"] for l in b["lines"] for s in l["spans"])
-            raw.append((page.number, size, text))
-
+        items, scanned = _page_items(page, ocr)
+        if scanned:
+            scanned_pages.append(page.number + 1)
+        raw.extend((page.number, it) for it in items)
+    if scanned_pages:
+        log.warning(
+            "%s: %d page(s) look scanned (no text layer): %s. Set CHUNKFLOW_PDF_OCR=1 "
+            "(requires Tesseract) to OCR them.",
+            source,
+            len(scanned_pages),
+            ", ".join(map(str, scanned_pages[:20])),
+        )
     if not raw:
         return []
 
-    counts = Counter(t for _, _, t in raw)
+    counts = Counter(it["text"] for _, it in raw if it["kind"] == "text")
     repeated = {
         t for t, c in counts.items() if c > max(1, int(n_pages * 0.6)) and len(t) < 80
     }
-
-    blocks: list[tuple[int, float, str]] = []
-    for page, size, text in raw:
-        if _is_page_number(text) or text in repeated:
+    items = [
+        (page, it)
+        for page, it in raw
+        if it["kind"] != "text"
+        or not (_is_page_number(it["text"]) or it["text"] in repeated)
+    ]
+    # merge each figure with an adjacent caption
+    merged: list[tuple[int, dict]] = []
+    skip = set()
+    for i, (page, it) in enumerate(items):
+        if i in skip:
             continue
-        blocks.append((page, size, text))
-    if not blocks:
+        if it["kind"] == "figure":
+            caption = ""
+            for j in (i + 1, i - 1):
+                if 0 <= j < len(items) and j not in skip:
+                    pj, other = items[j]
+                    if (
+                        pj == page
+                        and other["kind"] == "text"
+                        and _CAPTION.match(other["text"])
+                    ):
+                        caption = other["text"]
+                        skip.add(j)
+                        if j == i - 1 and merged and merged[-1][1] is other:
+                            merged.pop()
+                        break
+            alt = caption or f"Figure (page {page + 1})"
+            it = {**it, "text": f"![{alt}]({it['text']})"}
+        merged.append((page, it))
+    sizes = [it["size"] for _, it in merged if it["kind"] == "text"]
+    if not merged:
         return []
+    median = statistics.median(sizes) if sizes else 0.0
 
-    median = statistics.median(s for _, s, _ in blocks)
-
-    def is_heading(text: str, size: float) -> bool:
+    def is_heading(it: dict) -> bool:
+        if it["kind"] != "text":
+            return False
+        text, size = it["text"], it["size"]
         if size <= median * 1.05 or len(text) > _HEADING_MAX_LEN:
             return False
         return not text.endswith((".", ",", ";"))
@@ -418,7 +568,7 @@ def _parse_pdf_blocks(doc: pymupdf.Document, source: str) -> list[Section]:
     levels = {
         s: i + 1
         for i, s in enumerate(
-            sorted({s for _, s, t in blocks if is_heading(t, s)}, reverse=True)
+            sorted({it["size"] for _, it in merged if is_heading(it)}, reverse=True)
         )
     }
 
@@ -428,22 +578,24 @@ def _parse_pdf_blocks(doc: pymupdf.Document, source: str) -> list[Section]:
     page_no: int | None = None
 
     def flush() -> None:
-        text = " ".join(buf).strip()
+        text = "\n\n".join(buf).strip()
         if text:
             sections.append(
                 Section(text, " > ".join(h for _, h in stack), page_no, source)
             )
         buf.clear()
 
-    for page, size, text in blocks:
-        if is_heading(text, size):
+    for page, it in merged:
+        if page_no is None:
+            page_no = page
+        if is_heading(it):
             flush()
             page_no = page
-            level = levels[size]
+            level = levels[it["size"]]
             while stack and stack[-1][0] >= level:
                 stack.pop()
-            stack.append((level, text))
+            stack.append((level, it["text"]))
         else:
-            buf.append(text)
+            buf.append(it["text"])
     flush()
     return sections
