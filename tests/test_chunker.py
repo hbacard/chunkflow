@@ -40,9 +40,16 @@ def test_parent_linkage(sample_md):
     parents = [r for r in records if r["chunk_type"] == "parent"]
     children = [r for r in records if r["chunk_type"] == "child"]
     by_id = {r["id"]: r for r in parents}
+    sections = {s.heading_path: s.text for s in parse_file(sample_md)}
     for child in children:
         parent = by_id[child["parent_id"]]
-        assert parent["heading_path"] == child["heading_path"]
+        # a parent may group several sections: each child keeps the heading of
+        # the section it comes from, which must be part of its parent
+        assert child["heading_path"] in sections
+        assert child["text"].split(". ")[0] in sections[child["heading_path"]]
+        assert child["heading_path"].split(" > ")[-1] in parent["text"] or (
+            child["heading_path"] == parent["heading_path"]
+        )
         assert parent["token_count"] >= child["token_count"]
     assert all(r["parent_id"] is None for r in parents)
     from collections import defaultdict

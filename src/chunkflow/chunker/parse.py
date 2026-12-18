@@ -377,12 +377,37 @@ def _pdf_tables(page: pymupdf.Page) -> list[tuple[pymupdf.Rect, str]]:
         return []
     out = []
     for tab in found.tables:
-        rows = [[c or "" for c in row] for row in tab.extract()]
+        rows = _table_rows(page, tab)
         if len(rows) >= 2 and max(len(r) for r in rows) >= 2:
             md = md_table(rows)
             if md:
                 out.append((pymupdf.Rect(tab.bbox), md))
     return out
+
+
+def _table_rows(page: pymupdf.Page, tab) -> list[list[str]]:
+    """Read each table cell with ``get_text(clip=cell)``.
+
+    ``Table.extract()`` mis-orders characters in some PyMuPDF versions (2.1
+    returns ``"32\n."`` for ``"3.2"``); clipped page text is reliable. Falls back
+    to ``extract()`` for cells without a bbox (merged cells).
+    """
+    extracted = tab.extract()
+    rows: list[list[str]] = []
+    for i, row in enumerate(tab.rows):
+        cells = []
+        for j, bbox in enumerate(row.cells):
+            if bbox is not None:
+                text = page.get_text("text", clip=pymupdf.Rect(bbox))
+            else:
+                text = (
+                    extracted[i][j]
+                    if i < len(extracted) and j < len(extracted[i])
+                    else ""
+                )
+            cells.append(" ".join((text or "").split()))
+        rows.append(cells)
+    return rows
 
 
 def _inside(bbox, rects: list) -> bool:
