@@ -60,7 +60,7 @@ def _run_with_client(coro_factory):
 def test_points_payload_shape():
     points = _points(_sample_records(), dim=8)
     parent, child = points
-    assert parent.vector == {"dense": [0.0] * 8}
+    assert not parent.vector
     assert isinstance(child.vector["sparse"], models.SparseVector)
     assert len(child.vector["sparse"].indices) > 0
     assert child.vector["dense"] == [0.1] * 8

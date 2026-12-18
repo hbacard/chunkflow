@@ -40,9 +40,16 @@ def test_parent_linkage(sample_md):
     parents = [r for r in records if r["chunk_type"] == "parent"]
     children = [r for r in records if r["chunk_type"] == "child"]
     by_id = {r["id"]: r for r in parents}
+    sections = {s.heading_path: s.text for s in parse_file(sample_md)}
     for child in children:
         parent = by_id[child["parent_id"]]
-        assert parent["heading_path"] == child["heading_path"]
+        # a parent may group several sections: each child keeps the heading of
+        # the section it comes from, which must be part of its parent
+        assert child["heading_path"] in sections
+        assert child["text"].split(". ")[0] in sections[child["heading_path"]]
+        assert child["heading_path"].split(" > ")[-1] in parent["text"] or (
+            child["heading_path"] == parent["heading_path"]
+        )
         assert parent["token_count"] >= child["token_count"]
     assert all(r["parent_id"] is None for r in parents)
     from collections import defaultdict
@@ -155,3 +162,18 @@ def test_nonpython_code_is_whole_chunk(tmp_path):
     assert len(parents) == 1
     assert len(children) == 1
     assert children[0]["text"] == parents[0]["text"]
+
+
+def test_special_token_text_does_not_crash():
+    from chunkflow.common.records import Section
+
+    sections = [Section("A doc mentioning <|endoftext|> literally.", "A", 1, "x.md")]
+    records = chunk_sections(sections)
+    assert any("<|endoftext|>" in r["text"] for r in records)
+
+
+def test_offline_token_fallback(monkeypatch):
+    from chunkflow.common import tokens
+
+    monkeypatch.setattr(tokens, "_encoder", lambda: None)
+    assert tokens.count_tokens("hello world, this is a test") > 0

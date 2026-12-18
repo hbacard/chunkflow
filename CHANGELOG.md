@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `chunkflow run` (chunk + embed + ingest in one command), `chunkflow search`
+  and `chunkflow formats`; `--url` accepts a local directory (Qdrant embedded
+  mode, no Docker) or `:memory:`.
+- New formats: `.txt`, `.rst`, `.tex`, `.html`, `.docx`, `.pptx`, `.xlsx`,
+  `.csv`/`.tsv`, `.ipynb`, more code/config types, `Dockerfile`/`Makefile`.
+- Structure-aware chunking: code fences, tables and math are never cut; oversized
+  tables are split by rows with the header repeated; children carry their own
+  section heading; configurable `--child-tokens/--parent-tokens/--overlap`.
+- PDF: tables as Markdown, figures with captions, two-column reading order,
+  optional OCR of scanned pages (`CHUNKFLOW_PDF_OCR=1`).
+- Contextual embeddings (`file > section` prefix) and model-aware query/document
+  prompts; retries on transient embedding errors.
+- `CHUNKFLOW_LANG` for sentence splitting, BM25 stemming and OCR language.
+- Re-indexing removes stale chunks of edited files.
 - `chunk` now supports `.mdx` and source-code files (Python, C/C++, Java, JS/TS,
   Rust, Go, Ruby, PHP, shell, Julia, Kotlin, Swift). Code files are kept as whole
   semantic units: a parent holds the entire file and children are the top-level
@@ -17,6 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pages) instead of each heading section becoming a tiny parent.
 
 ### Fixed
+- BM25 sparse vectors now use Qdrant's IDF modifier (existing collections are
+  upgraded on next ingest); keyword payload indexes are created.
+- Search returns `top_k` *distinct* parents (grouping by `parent_id`) with
+  `score` and `matched_text`; the `source` filter now matches `source_file`.
+- Markdown code blocks were silently dropped and tables flattened.
+- Children of merged sections were labelled with the first section's heading.
+- MCP `qdrant_store` uses the pipeline chunking and payload schema.
+- Text containing special tokens (`<|endoftext|>`) no longer crashes chunking;
+  token counting works offline.
 - `chunk` now recurses into subdirectories of the input directory instead of
   only the top level.
 - Recorded `source_file` is the path relative to the input directory, never an

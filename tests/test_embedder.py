@@ -72,3 +72,65 @@ def test_make_client_sends_bearer_key(monkeypatch):
 def test_make_client_no_key_no_auth_header(monkeypatch):
     monkeypatch.delenv("EMBEDDING_API_KEY", raising=False)
     assert make_client().headers.get("Authorization") is None
+
+
+def test_known_model_prompts(monkeypatch):
+    from chunkflow.embedder.embed import prompts
+
+    monkeypatch.delenv("EMBEDDING_QUERY_PREFIX", raising=False)
+    monkeypatch.delenv("EMBEDDING_DOC_PREFIX", raising=False)
+    q, d = prompts("embeddinggemma-2:440m")
+    assert q.startswith("task: search result") and "{title}" in d
+    assert prompts("nomic-embed-text") == ("search_query: ", "search_document: ")
+    assert prompts("some-unknown-model") == ("", "")
+
+
+def test_prompt_env_override(monkeypatch):
+    from chunkflow.embedder.embed import prompts
+
+    monkeypatch.setenv("EMBEDDING_QUERY_PREFIX", "Q: ")
+    monkeypatch.setenv("EMBEDDING_DOC_PREFIX", "")
+    assert prompts("embeddinggemma") == ("Q: ", "")
+
+
+def test_document_input_has_context(monkeypatch):
+    from chunkflow.embedder.embed import document_input
+
+    monkeypatch.setenv("EMBEDDING_MODEL", "embeddinggemma")
+    monkeypatch.delenv("EMBEDDING_DOC_PREFIX", raising=False)
+    rec = {
+        "text": "Run the command.",
+        "source_file": "guide.md",
+        "heading_path": "Guide > Install",
+    }
+    s = document_input(rec)
+    assert s.startswith("title: Install | text: guide.md > Guide > Install")
+    assert s.endswith("Run the command.")
+    monkeypatch.setenv("CHUNKFLOW_CONTEXTUAL", "0")
+    monkeypatch.setenv("EMBEDDING_DOC_PREFIX", "")
+    assert document_input(rec) == "Run the command."
+
+
+def test_embed_query_uses_query_prompt(monkeypatch):
+    from chunkflow.embedder.embed import embed_query
+
+    log = []
+    monkeypatch.setenv("EMBEDDING_MODEL", "nomic-embed-text")
+    monkeypatch.delenv("EMBEDDING_QUERY_PREFIX", raising=False)
+    embed_query(_mock_client(log), "how to install")
+    assert json.loads(log[0].content)["input"] == ["search_query: how to install"]
+
+
+def test_retries_transient_errors(monkeypatch):
+    monkeypatch.setattr("chunkflow.embedder.embed.time.sleep", lambda s: None)
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"data": [{"embedding": [1.0]}]})
+
+    client = httpx.Client(base_url="http://t", transport=httpx.MockTransport(handler))
+    assert _embed_batch(client, ["a"]) == [[1.0]]
+    assert calls["n"] == 3
