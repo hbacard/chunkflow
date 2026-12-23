@@ -1,6 +1,6 @@
 [project]
 name = "ChunkFlow"
-version = "0.2.1"
+version = "0.3.0"
 description = "Structure-aware parent-child chunking of documents and code with hybrid retrieval on the Qdrant vector database"
 authors = [
     {name = "Hugo Bacard",email = "hugo.bacard@ijclab.in2p3.fr"},

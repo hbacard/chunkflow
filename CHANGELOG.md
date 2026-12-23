@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+**Re-index your documents after upgrading.** Collections made with an earlier
+version lack the code blocks of Markdown files, and vectors are computed
+differently. Use a new collection: `chunkflow run --input docs --collection docs_v2`.
+
 ### Added
 - `chunkflow run` (chunk + embed + ingest in one command), `chunkflow search`
   and `chunkflow formats`; `--url` accepts a local directory (Qdrant embedded
@@ -22,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prompts; retries on transient embedding errors.
 - `CHUNKFLOW_LANG` for sentence splitting, BM25 stemming and OCR language.
 - Re-indexing removes stale chunks of edited files.
+- `EMBEDDING_API_KEY` for embedding servers that need a key.
 - `chunk` now supports `.mdx` and source-code files (Python, C/C++, Java, JS/TS,
   Rust, Go, Ruby, PHP, shell, Julia, Kotlin, Swift). Code files are kept as whole
   semantic units: a parent holds the entire file and children are the top-level
@@ -36,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Search returns `top_k` *distinct* parents (grouping by `parent_id`) with
   `score` and `matched_text`; the `source` filter now matches `source_file`.
 - Markdown code blocks were silently dropped and tables flattened.
+- Point ids are valid UUIDs: Qdrant rejected the previous ones.
+- Large upserts are sent in batches, below Qdrant's 32 MiB request limit.
+- The MCP container starts under its non-root user, and Compose passes
+  `COLLECTION_NAME` to it.
 - Children of merged sections were labelled with the first section's heading.
 - MCP `qdrant_store` uses the pipeline chunking and payload schema.
 - Text containing special tokens (`<|endoftext|>`) no longer crashes chunking;
@@ -97,7 +108,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   smoke test script `scripts/smoke_test.sh`.
 - Test suite (pytest) covering chunking, embedding and ingestion.
 
-[Unreleased]: https://github.com/hbacard/chunkflow/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/hbacard/chunkflow/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/hbacard/chunkflow/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/hbacard/chunkflow/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/hbacard/chunkflow/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/hbacard/chunkflow/releases/tag/v0.1.0
