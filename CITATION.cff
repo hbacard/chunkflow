@@ -14,6 +14,7 @@ keywords:
   - PDF
 license: Apache-2.0
 version: "0.3.0"
+doi: "10.5281/zenodo.24350589" # all versions; resolves to the latest one
 date-released: "2026-12-23"
 repository-code: "https://github.com/hbacard/chunkflow"
 authors:

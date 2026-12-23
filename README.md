@@ -4,7 +4,7 @@
 [![Version](https://img.shields.io/github/v/tag/hbacard/chunkflow)](https://github.com/hbacard/chunkflow/tags)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-yellow.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue.svg)](pyproject.toml)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24350590.svg)](https://doi.org/10.5281/zenodo.24350590)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24350589.svg)](https://doi.org/10.5281/zenodo.24350589)
 
 A parent-child chunking pipeline for documents (Markdown, PDF, Word,
 PowerPoint, Excel, LaTeX, HTML, notebooks, …) and source code, backed by Qdrant

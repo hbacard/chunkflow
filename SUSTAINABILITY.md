@@ -38,9 +38,10 @@ Release / archive checklist:
 2. Tag and push the release (`git tag -a vX.Y.Z`, then push the tag).
 3. Publish the GitHub release from the tag; Zenodo automatically archives it
    (the repository must be linked in your Zenodo account → GitHub settings).
-4. From the Zenodo record, copy the **new release DOI** and refresh:
-   - the DOI badge in [`README.md`](README.md), and
-   - the `doi:` field in [`CITATION.cff`](CITATION.cff).
+4. Nothing to update for the DOI: the README, `CITATION.cff` and `codemeta.json` use
+   [10.5281/zenodo.24350589](https://doi.org/10.5281/zenodo.24350589), which stands
+   for all versions and resolves to the latest one. To cite one exact version, take
+   its own DOI from the Zenodo record.
 
 ## Environmental impact
 
